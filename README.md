@@ -99,6 +99,20 @@ Shramko Goggles Link is the companion to **ShramkoGSFPV**, our free, open-source
 - Simulator on GitHub: <https://github.com/AndriiShramko/ShramkoGSFPV>
 - Try the simulator: <https://gsfpv.flyreelstudio.eu>
 
+## Lowest latency for racing (Velocidrone, Liftoff, Tryp)
+
+Start with `--low-latency` (from source: `python shramko_goggles_link.py --low-latency`). Measured
+on an RTX 5070 Ti, it roughly halves the delay and removes most of the stutter
+(see [docs/LATENCY.md](docs/LATENCY.md)). For the best result:
+
+1. **Run the sim on a monitor set to 100 Hz**, the goggles' own rate. A 1920x1080 monitor at
+   100 Hz is ideal: nothing is scaled and the screen goes straight into the NVIDIA encoder. Pick
+   it with `--display N` (0 = first monitor, 1 = second). On a 240 Hz or 4K monitor it still works,
+   but frames are evened out to 100 fps, with a little more stutter.
+2. **In the sim:** 1920x1080, borderless/windowed fullscreen, frame cap 100 fps, V-Sync off.
+3. Run the sim on the same NVIDIA card that does the encoding.
+4. Turn off overlays that hook screen capture (Xbox Game Bar, recording overlays).
+
 ## For developers and AI agents
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the two paths, the goggles protocol, the diagram.

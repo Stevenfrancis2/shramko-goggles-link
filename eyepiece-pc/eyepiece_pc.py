@@ -117,12 +117,22 @@ def _encoder_args(encoder, fps, mbit, keyframe_s):
 
 
 def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
-                    encoder='h264_nvenc', capture='ddagrab', out='pipe:1', zoom=1.0, capture_rate=0, container='h264'):
+                    encoder='h264_nvenc', capture='ddagrab', out='pipe:1', zoom=1.0, capture_rate=0, container='h264',
+                    pacing='cfr', gpu_direct=False):
     """Full ffmpeg command: grab the screen, fit it into 1920x1080, encode, write raw H.264.
 
     container: 'h264' = raw Annex-B (each frame is released only when the next one starts, one frame
     of delay); 'flv' = every frame is length-framed, so it is forwarded as soon as ffmpeg writes it
     (flvdemux.FlvDemuxer rebuilds the AUD and SPS/PPS the goggles need).
+    pacing: 'passthrough' = ddagrab dup_frames=0 and no rate conversion: each new screen picture is
+    sent as it appears (a 100 Hz monitor gives at most 100/s; a still screen sends nothing new).
+    'cfr' = ffmpeg's output -r fps (every captured frame is downloaded and scaled on the
+    processor first, then thinned to fps); 'gpu' = an fps filter right after ddagrab picks the
+    frames while they are still on the graphics card, so only fps frames a second are downloaded
+    and scaled (ddagrab only; other grabbers keep 'cfr').
+    gpu_direct: the captured screen is already 1920x1080, so the Desktop Duplication texture goes
+    straight into NVENC (colour conversion inside the encoder): no download to the processor, no
+    scale. Only for ddagrab + h264_nvenc; the caller checks the screen size (ddagrab_size).
     capture_rate: how often ddagrab polls the screen (0 = same as fps). Desktop Duplication only
     hands over a new picture when the screen changed, aligned to the monitor's refresh; polling at
     exactly the output rate on a high-refresh monitor misses about a third of them (measured:
@@ -145,10 +155,27 @@ def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
     elif capture == 'gdigrab':
         cmd += ['-f', 'gdigrab', '-framerate', str(fps), '-draw_mouse', '1', '-i', 'desktop', '-vf', fit]
     else:
-        cmd += ['-f', 'lavfi', '-i', 'ddagrab=output_idx=%d:framerate=%d:draw_mouse=1'
-                % (display, capture_rate or fps),
-                '-vf', 'hwdownload,format=bgra,' + fit]
-    cmd += ['-r', str(fps), '-fps_mode', 'cfr', '-an'] + _encoder_args(encoder, fps, mbit, keyframe_s)
+        cmd += ['-f', 'lavfi', '-i', 'ddagrab=output_idx=%d:framerate=%d:draw_mouse=1%s'
+                % (display, capture_rate or fps, ':dup_frames=0' if pacing == 'passthrough' else ''),
+                ] + ([] if gpu_direct else
+                     ['-vf', ('fps=%d,' % fps if pacing == 'gpu' else '') + 'hwdownload,format=bgra,' + fit])
+    if pacing in ('gpu', 'passthrough') and source != 'test' and capture == 'ddagrab':
+        # frames go through as the screen produces them; the encoder then sees ddagrab's poll rate
+        # (240), which H.264 level 5.1 refuses at 1080p, so declare 5.2 (stream otherwise identical)
+        cmd += ['-fps_mode', 'passthrough', '-an']
+        # CBR budgets bitrate / frame rate per frame; the encoder thinks the rate is the poll rate,
+        # so scale the bitrate up to keep mbit/fps per frame (actual rate ~ mbit at fps frames/s)
+        poll = capture_rate or fps
+        enc = _encoder_args(encoder, poll, max(1, round(mbit * poll / fps)), keyframe_s)
+        enc = ['5.2' if a == '5.1' else a for a in enc]
+        gop = fps * keyframe_s          # keyframe period in frames really sent, not poll ticks
+        enc = [str(gop) if (i and enc[i - 1] == '-g') else
+               ('expr:not(mod(n,%d))' % gop if (i and enc[i - 1] == '-force_key_frames') else a)
+               for i, a in enumerate(enc)]
+    else:
+        cmd += ['-r', str(fps), '-fps_mode', 'cfr', '-an']
+        enc = _encoder_args(encoder, fps, mbit, keyframe_s)
+    cmd += enc
     cmd += ['-flush_packets', '1']
     if frames:
         cmd += ['-frames:v', str(frames)]
@@ -157,6 +184,89 @@ def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
     if container == 'flv':
         return cmd + ['-flvflags', 'no_duration_filesize', '-f', 'flv', out]
     return cmd + ['-f', 'h264', out]
+
+
+def ddagrab_size(ffmpeg, display):
+    """(width, height) of the monitor ddagrab captures, or None."""
+    try:
+        r = subprocess.run([ffmpeg, '-hide_banner', '-nostdin', '-v', 'verbose', '-f', 'lavfi', '-i',
+                            'ddagrab=output_idx=%d' % display, '-frames:v', '1', '-f', 'null', '-'],
+                           capture_output=True, timeout=20, creationflags=NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    import re
+    m = re.search(rb'Opened dxgi output \d+ with dimensions (\d+)x(\d+)', r.stderr or b'')
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def monitor_refresh(size):
+    """Refresh rate (Hz) of the one attached monitor with this resolution, or None (Windows only)."""
+    if os.name != 'nt' or not size:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class DEVMODE(ctypes.Structure):
+        _fields_ = [('dmDeviceName', wintypes.WCHAR * 32), ('dmSpecVersion', wintypes.WORD),
+                    ('dmDriverVersion', wintypes.WORD), ('dmSize', wintypes.WORD), ('dmDriverExtra', wintypes.WORD),
+                    ('dmFields', wintypes.DWORD), ('dmPositionX', ctypes.c_long), ('dmPositionY', ctypes.c_long),
+                    ('dmDisplayOrientation', wintypes.DWORD), ('dmDisplayFixedOutput', wintypes.DWORD),
+                    ('dmColor', ctypes.c_short), ('dmDuplex', ctypes.c_short), ('dmYResolution', ctypes.c_short),
+                    ('dmTTOption', ctypes.c_short), ('dmCollate', ctypes.c_short), ('dmFormName', wintypes.WCHAR * 32),
+                    ('dmLogPixels', wintypes.WORD), ('dmBitsPerPel', wintypes.DWORD), ('dmPelsWidth', wintypes.DWORD),
+                    ('dmPelsHeight', wintypes.DWORD), ('dmDisplayFlags', wintypes.DWORD),
+                    ('dmDisplayFrequency', wintypes.DWORD)]
+
+    class DISPLAY_DEVICE(ctypes.Structure):
+        _fields_ = [('cb', wintypes.DWORD), ('DeviceName', wintypes.WCHAR * 32), ('DeviceString', wintypes.WCHAR * 128),
+                    ('StateFlags', wintypes.DWORD), ('DeviceID', wintypes.WCHAR * 128),
+                    ('DeviceKey', wintypes.WCHAR * 128)]
+    try:
+        u = ctypes.windll.user32
+        rates, i = [], 0
+        while True:
+            dd = DISPLAY_DEVICE()
+            dd.cb = ctypes.sizeof(dd)
+            if not u.EnumDisplayDevicesW(None, i, ctypes.byref(dd), 0):
+                break
+            i += 1
+            if not dd.StateFlags & 1:                 # DISPLAY_DEVICE_ATTACHED_TO_DESKTOP
+                continue
+            dm = DEVMODE()
+            dm.dmSize = ctypes.sizeof(DEVMODE)
+            if u.EnumDisplaySettingsW(dd.DeviceName, -1, ctypes.byref(dm)) and                     (dm.dmPelsWidth, dm.dmPelsHeight) == tuple(size):
+                rates.append(dm.dmDisplayFrequency)
+        return rates[0] if len(rates) == 1 else None
+    except Exception:  # noqa: BLE001 - only a hint for choosing the pacing
+        return None
+
+
+def apply_low_latency(args, ffmpeg, capture, encoder, fps, log=print):
+    """--low-latency: the settings measured best on Goggles 3 (docs/LATENCY.md), picked per monitor."""
+    if not getattr(args, 'low_latency', False) or args.source == 'test' or capture != 'ddagrab':
+        return
+    args.container = 'flv'
+    args.capture_rate = args.capture_rate or 240
+    if not getattr(args, '_mbit_set', False) and encoder == 'h264_nvenc':
+        args.mbit = 60
+    size = ddagrab_size(ffmpeg, args.display)
+    hz = monitor_refresh(size)
+    args.pacing = 'passthrough' if hz == fps else 'cfr'
+    args.gpu_direct = True
+    log('Low latency: %s monitor at %s Hz -> %s%s' % (
+        '%dx%d' % size if size else 'unknown', hz or '?',
+        'each new picture sent as it appears' if args.pacing == 'passthrough'
+        else 'evened out to %d fps (set this monitor to %d Hz for the smoothest picture)' % (fps, fps),
+        '' if size == (WIDTH, HEIGHT) else '; scaled to 1920x1080 on the processor'))
+
+
+def use_gpu_direct(args, ffmpeg, capture, encoder):
+    """--gpu-direct is honoured only where it is valid: ddagrab, NVENC, no zoom, a 1920x1080 screen."""
+    if not getattr(args, 'gpu_direct', False) or args.source == 'test':
+        return False
+    if capture != 'ddagrab' or encoder != 'h264_nvenc' or getattr(args, 'zoom', 1.0) > 1.0:
+        return False
+    return ddagrab_size(ffmpeg, args.display) == (WIDTH, HEIGHT)
 
 
 def probe(ffmpeg, source, capture, encoder, fps, display):
@@ -303,7 +413,9 @@ def session(args, ffmpeg, capture, encoder, fps):
     cmd = encoder_command(ffmpeg, args.source, fps, args.mbit, args.display, args.keyframe_seconds,
                           frames=args.frames, encoder=encoder, capture=capture,
                           zoom=getattr(args, 'zoom', 1.0), capture_rate=getattr(args, 'capture_rate', 0),
-                          container=getattr(args, 'container', 'h264'))
+                          container=getattr(args, 'container', 'h264'),
+                          pacing=getattr(args, 'pacing', 'cfr'),
+                          gpu_direct=getattr(args, '_gpu_direct', False))
     try:
         sock = socket.create_connection((args.host, args.port), timeout=10)
     except OSError as e:
@@ -417,7 +529,10 @@ def run(args, log=print):
     for capture, encoder in pipelines:
         fps = args.fps or (SOFTWARE_FPS if encoder == 'libx264' else 100)
         tried.append('%s+%s' % (capture, encoder))
-        log('Streaming with %s (%s), %d frames per second.' % (ENCODER_NAMES.get(encoder, encoder), capture, fps))
+        apply_low_latency(args, ffmpeg, capture, encoder, fps, log=log)
+        args._gpu_direct = use_gpu_direct(args, ffmpeg, capture, encoder)
+        log('Streaming with %s (%s), %d frames per second%s.' % (ENCODER_NAMES.get(encoder, encoder), capture, fps,
+            ', screen goes straight into the encoder (1080p, no processor copy)' if args._gpu_direct else ''))
         quick_fails = 0
         while True:
             r = session(args, ffmpeg, capture, encoder, fps)
@@ -469,7 +584,10 @@ def parse_args(argv=None):
                         '(1 = whole screen, 1.5 = 1.5x, 2 = half the screen filling the view)')
     p.add_argument('--fps', type=int, default=0, choices=(0, 60, 75, 90, 100, 120),
                    help='0 = automatic (100 on a graphics card encoder, 60 on the processor)')
-    p.add_argument('--mbit', type=int, default=40)
+    p.add_argument('--mbit', type=int, default=None, help='bitrate (default 40; 60 with --low-latency on NVIDIA)')
+    p.add_argument('--low-latency', action='store_true',
+                   help='lowest delay and steadiest frame rate (measured, see docs/LATENCY.md): FLV hand-over, '
+                        '240 Hz screen polling, passthrough on a 100 Hz monitor, GPU-only on a 1080p monitor')
     p.add_argument('--keyframe-seconds', type=int, default=1)
     p.add_argument('--frames', type=int, default=0, help='stop after N frames (testing)')
     p.add_argument('--headtrack', action='store_true', help='ask goggles for head pose')
@@ -483,6 +601,13 @@ def parse_args(argv=None):
     p.add_argument('--container', choices=('h264', 'flv'), default='h264',
                    help='how ffmpeg hands frames over: h264 = raw stream (one frame of delay), '
                         'flv = framed, each frame forwarded at once')
+    p.add_argument('--gpu-direct', action='store_true',
+                   help='when the captured monitor is 1920x1080 (NVIDIA): send the screen straight into the '
+                        'encoder, no copy to the processor and no scaling')
+    p.add_argument('--pacing', choices=('cfr', 'gpu', 'passthrough'), default='cfr',
+                   help='cfr = thin frames to --fps after the processor scale; gpu = pick them on the '
+                        'graphics card before it (ddagrab); passthrough = send every new screen picture as '
+                        'it appears, no duplicates (for a monitor set to the goggles rate, 100 Hz)')
     p.add_argument('--capture-rate', type=int, default=0, metavar='HZ',
                    help='how often to poll the screen with ddagrab (0 = same as --fps); the output stays at --fps')
     p.add_argument('--latency-log', metavar='CSV',
@@ -493,6 +618,9 @@ def parse_args(argv=None):
     p.add_argument('--ffmpeg')
     p.add_argument('--quiet', action='store_true')
     args = p.parse_args(argv)
+    args._mbit_set = args.mbit is not None
+    if args.mbit is None:
+        args.mbit = 40
     args.on_stats = print
     args.on_goggles_log = None if args.quiet else (lambda line: print('[goggles]', line))
     args.on_picture = lambda capture, encoder, fps, stats: print(

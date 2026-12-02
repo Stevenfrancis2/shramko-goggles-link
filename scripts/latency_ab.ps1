@@ -7,16 +7,19 @@ param(
     [Parameter(Mandatory)] [string] $Name,
     [int] $Frames = 6000,
     [string] $SenderArgs = '',
-    [string] $Ffplay = 'platform-tools\ff9\ffplay.exe'
+    [string] $Ffplay = 'platform-tools\ff9\ffplay.exe',
+    [string] $At = ''          # 'left,top' of the monitor to show the picture on (borderless window); '' = main, full screen
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 New-Item -ItemType Directory -Force work | Out-Null
 $seconds = [int]($Frames / 100) + 20
-$play = Start-Process (Resolve-Path $Ffplay).Path -PassThru -ArgumentList @(
-    '-hide_banner', '-loglevel', 'error', '-fs', '-autoexit', '-f', 'lavfi',
-    "testsrc2=size=1920x1080:rate=100:duration=$seconds")
+$where = @('-fs')
+if ($At) { $x, $y = $At -split ','; $where = @('-noborder', '-alwaysontop', '-left', $x, '-top', $y, '-x', '1920', '-y', '1080') }
+$play = Start-Process (Resolve-Path $Ffplay).Path -PassThru -ArgumentList (@(
+    '-hide_banner', '-loglevel', 'error', '-autoexit') + $where + @('-f', 'lavfi',
+    "testsrc2=size=1920x1080:rate=100:duration=$seconds"))
 Start-Sleep -Seconds 2
 try {
     & python -X utf8 eyepiece-pc\eyepiece_pc.py --quiet --frames $Frames --latency-log "work\$Name.csv" @($SenderArgs -split ' ' | Where-Object { $_ })

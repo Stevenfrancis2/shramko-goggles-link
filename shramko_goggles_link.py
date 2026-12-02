@@ -593,7 +593,8 @@ def main():
     stream_args = ['--source', 'desktop', '--keyframe-seconds', '1', '--headtrack', '--quiet']
     stream_args += [a for a in argv if a.startswith('--encoder') or a.startswith('--capture')
                     or a.startswith('--fps') or a.startswith('--frames') or a.startswith('--mbit')
-                    or a.startswith('--latency-')]
+                    or a.startswith('--latency-') or a.startswith('--low-latency')
+                    or a.startswith('--display')]
     args = eyepiece_pc.parse_args(stream_args)
     state = {'n': 0}
 

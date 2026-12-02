@@ -48,6 +48,8 @@ A steady 100 fps is 10.0 ms with a small p99.
   @ f51ba1d), started by `deploy_goggles3.py` with default flags.
 - Pipeline: `ddagrab` + `h264_nvenc`, 100 fps, 40 Mbit/s, IDR every 1 s, raw `-f h264` and the
   `AccessUnitSplitter`.
+- Rows 5-9: second monitor 1920x1080, switched from 165 to 100 Hz; the test picture plays in a
+  borderless window on it. Rows 0-4: the 4K monitor at 239 Hz.
 - Content: row 0 is the Windows desktop (mostly static), 115 s. From row 0b on: FFmpeg's
   `testsrc2` at 100 fps full screen via `ffplay` (stands in for a sim capped at 100 fps), 60 s per
   run, ffmpeg 7.1.1 for encoding. Script: `scripts/latency_ab.ps1`.
@@ -64,6 +66,12 @@ window. Gaps >15 ms = frames that came more than 1.5 frame periods after the pre
 | 1 | `--capture-rate 240`: ddagrab polls at 240 Hz, output stays 100 fps cfr | 8.7 / 17.8 / 21.8 | 3.4 / 4.1 / 5.0 | 3.3 / 3.8 / 4.4 | 15.4 / 24.7 / 28.7 | 100.0 | 0 | 588 of 5499 | 0 | 8.8 / 21.9 | not filmed yet |
 | 2 | row 1 + `--container flv`: FlvDemuxer, each frame forwarded the moment ffmpeg writes it | 0.1 / 0.1 / 0.2 | 3.5 / 4.9 / 5.8 | 3.3 / 4.0 / 5.2 | 6.9 / 8.7 / 9.9 | 100.0 fps | 0 | 868 of 5499 | 1 | 9.3 / 21.9 | not filmed yet |
 | 3 | row 2 + `--mbit 60` (sharper picture, mean frame 75 kB instead of 50) | 0.1 / 0.3 / 0.3 | 4.4 / 5.4 / 6.5 | 3.7 / 4.2 / 5.1 | 8.3 / 9.7 / 10.8 | 100.0 fps | 0 | 564 of 5503 | 0 | 9.2 / 19.9 | not filmed yet |
+| 4 | row 3 + `--pacing gpu` (fps filter before the download), 4K monitor | 0.1 / 0.2 / 0.3 | 4.5 / 6.1 / 7.8 | 3.7 / 4.5 / 5.8 | 8.3 / 10.4 / 12.6 | 100.1 fps | 0 | 568 | 1 | 9.8 / 22.6 | not filmed yet |
+| 5 | row 3 on the **second monitor, 1920x1080 @ 100 Hz** (`--display 1`) | 0.1 / 0.3 / 0.3 | 4.6 / 6.6 / 10.6 | 3.8 / 5.2 / 6.9 | 8.6 / 11.3 / 16.8 | 100.0 fps | 0 | 857 | 1 | 10.4 / 24.0 | not filmed yet |
+| 6 | row 5 + `--gpu-direct` (screen straight into NVENC), still cfr | 0.1 / 0.2 / 0.3 | 4.6 / 25.4 / 33.0 | 3.9 / 18.4 / 25.6 | 8.7 / 41.1 / 52.4 | 99.9 fps | 2 | 1176 | 3 | 9.6 / 31.3 | not filmed yet |
+| 7 | row 5 + `--pacing passthrough` (each new screen picture sent as it appears). Bitrate bug: 31 kB frames | 0.0 / 0.1 / 0.1 | 2.6 / 3.2 / 3.9 | 3.0 / 3.5 / 4.2 | 5.7 / 6.6 / 7.8 | 92.3 fps | 0 | 169 | 1 | 10.8 / 17.3 | not filmed yet |
+| 8 | row 7 + `--gpu-direct`. Same bitrate bug | 0.0 / 0.1 / 0.1 | 2.6 / 3.1 / 4.1 | 3.0 / 3.6 / 4.2 | 5.7 / 6.5 / 7.9 | 94.4 fps | 0 | 128 | 1 | 10.6 / 17.6 | not filmed yet |
+| 9 | **`--low-latency`** on the 100 Hz 1080p monitor: rows 2+3+8, bitrate fixed (75 kB frames) | 0.1 / 0.1 / 0.2 | 4.2 / 5.1 / 6.4 | 3.7 / 4.3 / 5.2 | 8.1 / 9.3 / 10.7 | 93.6 fps | 0 | 156 | 1 | 10.7 / 17.0 | not filmed yet |
 
 Other baseline values: clock-sync ping RTT 2.2 ms. Mean access unit 50 kB, IDR 77 kB.
 Worst single frame: total 747 ms, net 739 ms (one transport stall). Bridge drop counter
@@ -110,3 +118,34 @@ over the whole session: 291.
    4.5 ms and total p50/p99 from 6.9/9.9 to 8.3/10.8 ms, with 0 drops. That's worth it for a
    visibly sharper picture in fast motion, so 60 Mbit/s is the planned `--low-latency` default on
    NVIDIA.
+9. **Picking frames on the GPU first doesn't help** (row 4: 568 late frames vs 564). The
+   processor scale isn't what causes the late frames.
+10. **The late frames come from forcing exactly 100 fps.** Desktop Duplication timestamps wander
+    between 8 and 14 ms even on a 100 Hz monitor. `-r 100 cfr` maps them onto 10 ms slots, so
+    some slots get two pictures (one dropped) and the next none (a duplicate). Even a 100 Hz
+    monitor alone doesn't fix it (row 5: 857). Passthrough sends each new picture as it appears
+    (row 7: 169, total p99 7.8 ms). It needs a monitor at the goggles' rate. On a 240 Hz monitor
+    it would send up to 240 fps, which is more than the panel can show.
+11. **Passthrough needs two fixes in the encoder settings.** Without `-r`, NVENC takes ddagrab's
+    poll rate (240) as the frame rate: level 5.1 refuses that at 1080p (so 5.2 is declared), and
+    CBR gives each frame bitrate/240 (31 kB). The bitrate is scaled by poll/fps, so each frame gets
+    the full 60 Mbit/100 budget (row 9: 75 kB). The goggles decode level 5.2 streams: every
+    frame of rows 7-9 was displayed.
+12. **`--gpu-direct` only pays off with passthrough.** With cfr (row 6) it was worse, because the
+    rate conversion sent bursts that queued in adb. With passthrough (row 8) it matches or beats
+    the processor path and uses no CPU at all.
+13. **What's left:** about 6% late frames in rows 7-9, and that's the test player: on its own it
+    shows only about 94 of 100 pictures a second (measured on the screen). A sim capped at 100 fps
+    is the real test.
+
+## `--low-latency` (what it picks)
+
+| Monitor that is captured | Hand-over | Screen polling | Pacing | Scale | Bitrate (NVIDIA) |
+|---|---|---|---|---|---|
+| refresh = 100 Hz, 1920x1080 | FLV | 240 Hz | passthrough | none, screen straight into NVENC | 60 Mbit/s |
+| refresh = 100 Hz, other size | FLV | 240 Hz | passthrough | processor | 60 Mbit/s |
+| any other refresh rate | FLV | 240 Hz | cfr 100 fps | processor (or none at 1080p) | 60 Mbit/s |
+
+Measured with the moving test picture, ms p50/p95/p99 from ffmpeg output to goggles display:
+**8.1 / 9.3 / 10.7**, 0 drops (row 9). The baseline (row 0b) was 15.5 / 27.6 / 42.4.
+Not the default yet: it becomes the default after a racing-sim session and the camera test.
