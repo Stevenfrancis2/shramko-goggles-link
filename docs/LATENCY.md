@@ -161,6 +161,26 @@ over the whole session: 291.
     gets 94-96 new pictures per second from the test player on the 100 Hz monitor, whatever the
     poll rate (240, 500, 1000).
 
+18. **`--low-latency` is broken: about 190 ms of hidden delay before the encoder.** Felt in the
+    sim ("way behind"), then measured with `scripts/screen_clock_latency.py`: a strip on the
+    captured monitor shows the PC clock as 16 black/white blocks, the sender's exact ffmpeg command
+    encodes the screen, and the clock is read back out of the decoded frames. Screen to decoded
+    frame, ms p50/p95/p99, Uncrashed running on the 100 Hz monitor:
+
+    | capture | p50 | p95 | p99 | fps |
+    |---|---|---|---|---|
+    | cfr, poll 100 (original grab), FLV | 26-28 | 40-43 | 56-58 | 85-88 |
+    | cfr, poll 240 | 97 | 140 | 148 | 85 |
+    | passthrough, poll 240 (`--low-latency`) | 187 | 199 | 200 | 86 |
+    | passthrough, poll 100 | 32 | 68 | 107 | 51 |
+
+    Polling ddagrab faster than the monitor's refresh builds a queue in front of the encoder;
+    `-thread_queue_size 1` doesn't change it (188 ms). Every number in rows 1-12 starts at the
+    encoder's output, so none of them could see it. Findings 5, 10 and 14 are wrong about what
+    helps: the 240 Hz poll looked better only because it was measured from the wrong place.
+    Until the capture is fixed, use the original grab with the FLV hand-over:
+    `--container flv --mbit 60` (no `--low-latency`).
+
 ## `--low-latency` (what it picks)
 
 | Monitor that is captured | Hand-over | Screen polling | Pacing | Scale | Bitrate (NVIDIA) |
