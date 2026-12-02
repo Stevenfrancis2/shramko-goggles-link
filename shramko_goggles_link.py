@@ -581,6 +581,15 @@ def main():
     import deploy_goggles3 as deploy
     import eyepiece_pc
 
+    def flag_value(argv_, name):
+        """'--name=value' or '--name value' from argv ('' when absent)."""
+        for i, a in enumerate(argv_):
+            if a.startswith(name + '='):
+                return a.split('=', 1)[1]
+            if a == name and i + 1 < len(argv_):
+                return argv_[i + 1]
+        return ''
+
     say('== Shramko Goggles Link %s ==' % __version__)
     if os.name == 'nt':
         try:
@@ -621,7 +630,8 @@ def main():
         reach_service_mode(adb, first=(rounds == 1))
         say('Service mode is on. Installing the receiver in the goggles...')
         try:
-            deploy.deploy(adb, log=log_only)
+            deploy.deploy(adb, log=log_only, bridge_args=flag_value(argv, '--bridge-args'),
+                          disp_ts=flag_value(argv, '--disp-ts'))
         except (RuntimeError, SystemExit) as e:
             if not adb.find_goggles() and rounds < 5:
                 say('The goggles went away during setup. Starting over...')

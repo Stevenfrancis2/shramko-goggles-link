@@ -218,7 +218,19 @@ def selinux_permissive(adb, wait_s=30.0, log=print):
     return False
 
 
-def deploy(adb, log=print):
+def bridge_command(bridge_args='', disp_ts=''):
+    """Shell command that starts the bridge (inside sh -c "...")."""
+    if disp_ts and disp_ts not in ('keep', 'zero', 'now'):
+        raise ValueError('disp_ts must be keep, zero or now')
+    if any(c in bridge_args for c in '"`$;&|<>\\'):
+        raise ValueError('bridge_args may only contain plain flags')
+    env = 'EYEPIECE_DISP_TS=%s ' % disp_ts if disp_ts and disp_ts != 'keep' else ''
+    extra = (bridge_args.strip() + ' ') if bridge_args.strip() else ''
+    return '%sexec %s %s-l /data/local/tmp/eyepiece.log' % (env, BRIDGE_REMOTE, extra)
+
+
+def deploy(adb, log=print, bridge_args='', disp_ts=''):
+    """bridge_args: extra eyepiece_bridge flags (e.g. '-M'); disp_ts: EYEPIECE_DISP_TS keep|zero|now."""
     log('[1/6] SELinux permissive...')
     if not selinux_permissive(adb, log=log):
         raise SystemExit('this goggles firmware is not supported yet (its protection could not be '
@@ -251,7 +263,7 @@ def deploy(adb, log=print):
         raise SystemExit('dji_glasses did not come up with the loader')
     log('[6/6] start bridge + forward...')
     adb.shell('rm -f /data/local/tmp/eyepiece.lock /data/local/tmp/eyepiece.log; '
-              'setsid sh -c "exec %s -l /data/local/tmp/eyepiece.log" </dev/null >/dev/null 2>&1 &' % BRIDGE_REMOTE)
+              'setsid sh -c "%s" </dev/null >/dev/null 2>&1 &' % bridge_command(bridge_args, disp_ts))
     time.sleep(3)
     listening = '0100007F:A5B4' in adb.shell('cat /proc/net/tcp')
     if not listening:
