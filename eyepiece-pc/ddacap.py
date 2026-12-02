@@ -91,6 +91,7 @@ class DDACapture:
         self.dupl = ctypes.c_void_p()
         self.staging = ctypes.c_void_p()
         self._held = False
+        self.stats = dict(acquired=0, missed=0, timeouts=0)
         self._open()
 
     def _open(self):
@@ -167,12 +168,16 @@ class DDACapture:
         res = ctypes.c_void_p()
         r = _call(self.dupl, 8, HRESULT, timeout_ms, ctypes.byref(self.info), ctypes.byref(res))
         if (r & 0xFFFFFFFF) == DXGI_ERROR_WAIT_TIMEOUT:
+            self.stats['timeouts'] += 1
             return None
         if (r & 0xFFFFFFFF) == DXGI_ERROR_ACCESS_LOST:
             self.reopen()                                                   # mode change, fullscreen switch
             return None
         _hr(r, 'AcquireNextFrame')
         self._held = True
+        self.stats['acquired'] += 1
+        if self.info.AccumulatedFrames > 1:
+            self.stats['missed'] += self.info.AccumulatedFrames - 1
         if self.info.LastPresentTime == 0:                                  # only the mouse moved
             _release(res)
             return None

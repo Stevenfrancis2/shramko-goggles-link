@@ -66,6 +66,9 @@ class DirectSource:
         }
         cc.open()
         self.cc = cc
+        self.stats = dict(thinned=0, queued_max=0)
+        self.timing = []
+        boost_process()
 
     def close(self):
         try:
@@ -73,32 +76,93 @@ class DirectSource:
         except Exception:  # noqa: BLE001
             pass
 
-    def frames(self, stop=None):
-        """Yield (access unit bytes, is_keyframe, present time perf_counter s) forever."""
+    def _worker(self, q, stop):
+        """Grab + encode thread: never waits for the socket. Runs with Windows' multimedia
+        scheduling ("Capture" task, high priority) so the game can't push it back."""
+        _boost_thread()
         av = self.av
         n = 0
         last_t = None
         tokens = 1.5                           # never faster than the goggles on average
         last_key = -10 ** 9
-        while not (stop and stop.is_set()):
-            frame = av.VideoFrame(WIDTH, HEIGHT, 'bgra')
-            plane = frame.planes[0]
-            got = self.cap.grab(timeout_ms=100, into=(plane.buffer_ptr, plane.line_size))
-            if got is None:
-                continue
-            t_present = got[1]
-            # token bucket on the real present times: an uncapped game (140 fps on a 100 Hz
-            # monitor) is thinned to max_fps; a 100 Hz picture with jitter passes untouched
-            if last_t is not None:
-                tokens = min(1.5, tokens + (t_present - last_t) * self.max_fps)
-            last_t = t_present
-            if tokens < 1:
-                continue
-            tokens -= 1
-            frame.pts = int(t_present * 1000)
-            if n - last_key >= self.period:
-                frame.pict_type = av.video.frame.PictureType.I
-                last_key = n
-            n += 1
-            for pkt in self.cc.encode(frame):
-                yield bytes(pkt), bool(pkt.is_keyframe), t_present
+        try:
+            while not stop.is_set():
+                frame = av.VideoFrame(WIDTH, HEIGHT, 'bgra')
+                plane = frame.planes[0]
+                got = self.cap.grab(timeout_ms=100, into=(plane.buffer_ptr, plane.line_size))
+                if got is None:
+                    continue
+                t_present = got[1]
+                t_got = time.perf_counter()
+                # token bucket on the real present times: an uncapped game (140 fps on a 100 Hz
+                # monitor) is thinned to max_fps; a 100 Hz picture with jitter passes untouched
+                if last_t is not None:
+                    tokens = min(1.5, tokens + (t_present - last_t) * self.max_fps)
+                last_t = t_present
+                if tokens < 1:
+                    self.stats['thinned'] += 1
+                    continue
+                tokens -= 1
+                frame.pts = int(t_present * 1000)
+                if n - last_key >= self.period:
+                    frame.pict_type = av.video.frame.PictureType.I
+                    last_key = n
+                n += 1
+                for pkt in self.cc.encode(frame):
+                    q.put((bytes(pkt), bool(pkt.is_keyframe), t_present))
+                self.timing.append((t_got - t_present, time.perf_counter() - t_got))
+                if len(self.timing) > 2000:
+                    del self.timing[:1000]
+        except Exception as e:  # noqa: BLE001
+            q.put(e)
+        finally:
+            q.put(None)
+
+    def frames(self, stop=None):
+        """Yield (access unit bytes, is_keyframe, present time perf_counter s) until stop."""
+        import queue
+        import threading
+        stop = stop or threading.Event()
+        own = threading.Event()
+        q = queue.Queue()
+        th = threading.Thread(target=self._worker, args=(q, own), daemon=True, name='direct-capture')
+        th.start()
+        try:
+            while not stop.is_set():
+                try:
+                    item = q.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                if item is None:
+                    return
+                if isinstance(item, Exception):
+                    raise item
+                self.stats['queued_max'] = max(self.stats['queued_max'], q.qsize())
+                yield item
+        finally:
+            own.set()
+            th.join(timeout=1)
+
+
+def _boost_thread():
+    """Windows: MMCSS 'Capture' task at high priority + 1 ms timer. Best effort."""
+    try:
+        import ctypes
+        ctypes.windll.winmm.timeBeginPeriod(1)
+        idx = ctypes.c_ulong(0)
+        h = ctypes.windll.avrt.AvSetMmThreadCharacteristicsW('Capture', ctypes.byref(idx))
+        if h:
+            ctypes.windll.avrt.AvSetMmThreadPriority(ctypes.c_void_p(h), 2)    # AVRT_PRIORITY_HIGH
+        else:
+            ctypes.windll.kernel32.SetThreadPriority(ctypes.windll.kernel32.GetCurrentThread(), 2)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def boost_process():
+    """Windows: above-normal process priority so a busy game doesn't starve the stream."""
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x8000)
+    except Exception:  # noqa: BLE001
+        pass
