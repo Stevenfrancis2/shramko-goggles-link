@@ -63,6 +63,7 @@ window. Gaps >15 ms = frames that came more than 1.5 frame periods after the pre
 | 0b | Baseline (v1.2.0 pipeline), **moving test picture** (reference for the rows below) | 8.4 / 21.0 / 35.3 | 3.6 / 5.6 / 7.3 | 3.4 / 5.1 / 6.2 | 15.5 / 27.6 / 42.4 | 100.0 | 0 | 1460 of 5485 | 1 | 8.5 / 35.5 | not filmed yet |
 | 1 | `--capture-rate 240`: ddagrab polls at 240 Hz, output stays 100 fps cfr | 8.7 / 17.8 / 21.8 | 3.4 / 4.1 / 5.0 | 3.3 / 3.8 / 4.4 | 15.4 / 24.7 / 28.7 | 100.0 | 0 | 588 of 5499 | 0 | 8.8 / 21.9 | not filmed yet |
 | 2 | row 1 + `--container flv`: FlvDemuxer, each frame forwarded the moment ffmpeg writes it | 0.1 / 0.1 / 0.2 | 3.5 / 4.9 / 5.8 | 3.3 / 4.0 / 5.2 | 6.9 / 8.7 / 9.9 | 100.0 fps | 0 | 868 of 5499 | 1 | 9.3 / 21.9 | not filmed yet |
+| 3 | row 2 + `--mbit 60` (sharper picture, mean frame 75 kB instead of 50) | 0.1 / 0.3 / 0.3 | 4.4 / 5.4 / 6.5 | 3.7 / 4.2 / 5.1 | 8.3 / 9.7 / 10.8 | 100.0 fps | 0 | 564 of 5503 | 0 | 9.2 / 19.9 | not filmed yet |
 
 Other baseline values: clock-sync ping RTT 2.2 ms. Mean access unit 50 kB, IDR 77 kB.
 Worst single frame: total 747 ms, net 739 ms (one transport stall). Bridge drop counter
@@ -105,3 +106,7 @@ over the whole session: 291.
    accepts the rebuilt access units: `roundtrip_frame.py h264_nvenc work/rt flv` read back a
    complete, correct picture. The late-frame count (868) now shows ffmpeg's own output timing
    directly, because the splitter no longer evens it out. Frame pacing is next.
+8. **60 Mbit/s costs about 1 ms.** Compared with 40 Mbit/s, transport p50 goes from 3.5 to
+   4.5 ms and total p50/p99 from 6.9/9.9 to 8.3/10.8 ms, with 0 drops. That's worth it for a
+   visibly sharper picture in fast motion, so 60 Mbit/s is the planned `--low-latency` default on
+   NVIDIA.
