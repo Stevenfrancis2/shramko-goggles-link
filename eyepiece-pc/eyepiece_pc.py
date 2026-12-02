@@ -157,8 +157,19 @@ def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
     else:
         cmd += ['-f', 'lavfi', '-i', 'ddagrab=output_idx=%d:framerate=%d:draw_mouse=1%s'
                 % (display, capture_rate or fps, ':dup_frames=0' if pacing == 'passthrough' else ''),
-                ] + ([] if gpu_direct else
-                     ['-vf', ('fps=%d,' % fps if pacing == 'gpu' else '') + 'hwdownload,format=bgra,' + fit])
+                ]
+        pre = ''
+        if pacing == 'gpu':
+            pre = 'fps=%d,' % fps
+        elif pacing == 'passthrough':
+            # never faster than the goggles' panel: drop a new screen picture that comes less than
+            # 95% of a frame period after the last one sent (an uncapped game on the monitor)
+            pre = "select='isnan(prev_selected_t)+gte(t-prev_selected_t\\,%.5f)'," % (0.95 / fps)
+        vf = pre + ('' if gpu_direct else 'hwdownload,format=bgra,' + fit)
+        if vf.endswith(','):
+            vf = vf[:-1]
+        if vf:
+            cmd += ['-vf', vf]
     if pacing in ('gpu', 'passthrough') and source != 'test' and capture == 'ddagrab':
         # frames go through as the screen produces them; the encoder then sees ddagrab's poll rate
         # (240), which H.264 level 5.1 refuses at 1080p, so declare 5.2 (stream otherwise identical)
@@ -252,7 +263,8 @@ def apply_low_latency(args, ffmpeg, capture, encoder, fps, log=print):
     size = ddagrab_size(ffmpeg, args.display)
     hz = monitor_refresh(size)
     args.pacing = 'passthrough' if hz == fps else 'cfr'
-    args.gpu_direct = True
+    # --gpu-direct is NOT part of it: with a game loading the GPU, frames queued up inside ffmpeg
+    # (50-100 ms measured, 1-2 s felt in Uncrashed); the processor path stayed within 13 ms.
     log('Low latency: %s monitor at %s Hz -> %s%s' % (
         '%dx%d' % size if size else 'unknown', hz or '?',
         'each new picture sent as it appears' if args.pacing == 'passthrough'
