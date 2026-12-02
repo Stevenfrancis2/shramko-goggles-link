@@ -116,8 +116,14 @@ def _encoder_args(encoder, fps, mbit, keyframe_s):
 
 
 def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
-                    encoder='h264_nvenc', capture='ddagrab', out='pipe:1', zoom=1.0):
-    """Full ffmpeg command: grab the screen, fit it into 1920x1080, encode, write raw H.264."""
+                    encoder='h264_nvenc', capture='ddagrab', out='pipe:1', zoom=1.0, capture_rate=0):
+    """Full ffmpeg command: grab the screen, fit it into 1920x1080, encode, write raw H.264.
+
+    capture_rate: how often ddagrab polls the screen (0 = same as fps). Desktop Duplication only
+    hands over a new picture when the screen changed, aligned to the monitor's refresh; polling at
+    exactly the output rate on a high-refresh monitor misses about a third of them (measured:
+    100 fps content on a 239 Hz monitor, framerate=100 -> 67 new frames/s, framerate=240 -> 97).
+    """
     # zoom > 1 crops a centred region (W/zoom x H/zoom) and scales it back up to fill the
     # goggles, so the Mac's screen looks bigger inside them. zoom = 1 is the whole screen.
     crop = '' if zoom <= 1.0 else 'crop=iw/%g:ih/%g,' % (zoom, zoom)
@@ -135,7 +141,8 @@ def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
     elif capture == 'gdigrab':
         cmd += ['-f', 'gdigrab', '-framerate', str(fps), '-draw_mouse', '1', '-i', 'desktop', '-vf', fit]
     else:
-        cmd += ['-f', 'lavfi', '-i', 'ddagrab=output_idx=%d:framerate=%d:draw_mouse=1' % (display, fps),
+        cmd += ['-f', 'lavfi', '-i', 'ddagrab=output_idx=%d:framerate=%d:draw_mouse=1'
+                % (display, capture_rate or fps),
                 '-vf', 'hwdownload,format=bgra,' + fit]
     cmd += ['-r', str(fps), '-fps_mode', 'cfr', '-an'] + _encoder_args(encoder, fps, mbit, keyframe_s)
     cmd += ['-flush_packets', '1']
@@ -289,7 +296,7 @@ def session(args, ffmpeg, capture, encoder, fps):
     """
     cmd = encoder_command(ffmpeg, args.source, fps, args.mbit, args.display, args.keyframe_seconds,
                           frames=args.frames, encoder=encoder, capture=capture,
-                          zoom=getattr(args, 'zoom', 1.0))
+                          zoom=getattr(args, 'zoom', 1.0), capture_rate=getattr(args, 'capture_rate', 0))
     try:
         sock = socket.create_connection((args.host, args.port), timeout=10)
     except OSError as e:
@@ -457,6 +464,8 @@ def parse_args(argv=None):
                    help='force one screen grabber')
     p.add_argument('--blind-seconds', type=float, default=10.0,
                    help='give up on an encoder when the goggles show nothing for this long')
+    p.add_argument('--capture-rate', type=int, default=0, metavar='HZ',
+                   help='how often to poll the screen with ddagrab (0 = same as --fps); the output stays at --fps')
     p.add_argument('--latency-log', metavar='CSV',
                    help='write one line per displayed frame with its stage latencies (microseconds)')
     p.add_argument('--latency-test', type=int, default=0, metavar='N',

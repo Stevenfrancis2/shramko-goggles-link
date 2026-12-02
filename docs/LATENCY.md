@@ -48,7 +48,9 @@ A steady 100 fps is 10.0 ms with a small p99.
   @ f51ba1d), started by `deploy_goggles3.py` with default flags.
 - Pipeline: `ddagrab` + `h264_nvenc`, 100 fps, 40 Mbit/s, IDR every 1 s, raw `-f h264` and the
   `AccessUnitSplitter`.
-- Content: Windows desktop (mostly static), 115 s per run.
+- Content: row 0 is the Windows desktop (mostly static), 115 s. From row 0b on: FFmpeg's
+  `testsrc2` at 100 fps full screen via `ffplay` (stands in for a sim capped at 100 fps), 60 s per
+  run, ffmpeg 7.1.1 for encoding. Script: `scripts/latency_ab.ps1`.
 
 ## Results
 
@@ -58,6 +60,8 @@ window. Gaps >15 ms = frames that came more than 1.5 frame periods after the pre
 | # | Change | out>send | net | recv>shown | total | shown fps | drops | gaps >15 ms | max queue | frame gap p50 / p99 | glass-to-glass (camera) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 0 | Baseline (v1.2.0 pipeline), desktop, 2026-12-02 | 5.0 / 31.6 / 37.0 | 4.4 / 8.1 / 10.4 | 3.3 / 6.2 / 8.8 | 15.0 / 39.2 / 46.1 | 99.1 | 92 | 3154 of 11386 | 14 | 5.1 / 37.2 | not filmed yet |
+| 0b | Baseline (v1.2.0 pipeline), **moving test picture** (reference for the rows below) | 8.4 / 21.0 / 35.3 | 3.6 / 5.6 / 7.3 | 3.4 / 5.1 / 6.2 | 15.5 / 27.6 / 42.4 | 100.0 | 0 | 1460 of 5485 | 1 | 8.5 / 35.5 | not filmed yet |
+| 1 | `--capture-rate 240`: ddagrab polls at 240 Hz, output stays 100 fps cfr | 8.7 / 17.8 / 21.8 | 3.4 / 4.1 / 5.0 | 3.3 / 3.8 / 4.4 | 15.4 / 24.7 / 28.7 | 100.0 | 0 | 588 of 5499 | 0 | 8.8 / 21.9 | not filmed yet |
 
 Other baseline values: clock-sync ping RTT 2.2 ms. Mean access unit 50 kB, IDR 77 kB.
 Worst single frame: total 747 ms, net 739 ms (one transport stall). Bridge drop counter
@@ -81,3 +85,17 @@ over the whole session: 291.
 4. **The goggles side is fast.** recv>shown p50 is 3.3 ms and the decode queue's p99 is 1. The
    one spike to 14 queued frames happened at the burst/IDR flush. The display returned every frame
    (`reclaimed (display drops) 0`).
+
+## Findings after row 0
+
+5. **The capture misses frames, and the CPU isn't the reason.** Desktop Duplication only hands
+   over a picture when the screen has changed, aligned to the monitor's refresh. ddagrab polling at
+   exactly 100 Hz on a 239 Hz monitor got 67 new frames/s out of 100 fps content, even with no
+   CPU work at all (4K straight into NVENC). Polling at 240 Hz got 97/s. ffmpeg's `-r 100 cfr`
+   filled the gaps with duplicates, in bursts. A static desktop makes it look even worse, so
+   from row 0b on the measurements use moving content.
+6. **The CPU path still costs time, but it isn't the stutter.** The all-GPU paths don't work on this
+   ffmpeg/driver: `hwmap=derive_device=cuda` from D3D11 is not implemented in 7.1 or 9.1
+   (error -40), and `scale_d3d11` (ffmpeg 9.1) fails to set up its output frames (NV12 with
+   `BIND_VIDEO_ENCODER`) on the RTX 5070 Ti. Keeping the CPU scale for now. The native helper
+   (step 3) is the way to get a GPU-only path.

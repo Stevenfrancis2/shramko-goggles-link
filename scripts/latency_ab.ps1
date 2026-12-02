@@ -1,0 +1,26 @@
+# A/B latency runs on live goggles with moving content on screen (Shramko Goggles Link, AGPL-3.0-or-later).
+# Shows FFmpeg's 100 fps test picture full screen (closes itself), streams it to the goggles for
+# -Frames frames per run and writes work/<name>.csv for scripts/latency_report.py.
+#   powershell -File scripts\latency_ab.ps1 -Name ab-base -Frames 6000
+#   powershell -File scripts\latency_ab.ps1 -Name ab-cap240 -Frames 6000 -SenderArgs '--capture-rate','240'
+param(
+    [Parameter(Mandatory)] [string] $Name,
+    [int] $Frames = 6000,
+    [string[]] $SenderArgs = @(),
+    [string] $Ffplay = 'platform-tools\ff9\ffplay.exe'
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+New-Item -ItemType Directory -Force work | Out-Null
+$seconds = [int]($Frames / 100) + 20
+$play = Start-Process (Resolve-Path $Ffplay).Path -PassThru -ArgumentList @(
+    '-hide_banner', '-loglevel', 'error', '-fs', '-autoexit', '-f', 'lavfi',
+    "testsrc2=size=1920x1080:rate=100:duration=$seconds")
+Start-Sleep -Seconds 2
+try {
+    & python -X utf8 eyepiece-pc\eyepiece_pc.py --quiet --frames $Frames --latency-log "work\$Name.csv" @SenderArgs
+} finally {
+    if (-not $play.HasExited) { $play.CloseMainWindow() | Out-Null }
+}
+python scripts\latency_report.py "work\$Name.csv"
