@@ -198,6 +198,21 @@ over the whole session: 291.
     good". Still to do: why only about 81 new pictures/s in flight (game frame rate or missed
     presents), the p95 jump of capture+encode under game load, adb transport (4.5 ms).
 
+20. **Grab + encode on its own high-priority thread** (MMCSS "Capture", 1 ms timer): present to
+    encoded p50 5.0 -> 4.0 ms (grab 1.6 + NVENC 2.4, the encode is flat). On the goggles:
+    96.5 fps, total p50/p95/p99 11.7 / 20.5 / 21.2 ms.
+21. **Run the captured monitor at its highest refresh (165 Hz), not at the goggles' 100.**
+    Windows hands a game frame to Desktop Duplication only at the next refresh, so at 100 Hz
+    that wait was up to 10 ms (present->grabbed p95 10.4). At 165 Hz it is at most 6 ms, and the
+    token bucket still sends 100/s. Uncapped Uncrashed, 20 s on the goggles:
+
+    | monitor | fps | gaps >15 ms | out>send p50/p95/p99 | total p50/p95/p99 |
+    |---|---|---|---|---|
+    | 100 Hz | 96.5 | 245 | 4.2 / 13.1 / 13.4 | 11.7 / 20.5 / 21.2 |
+    | 165 Hz | **100.0** | **0** | 4.0 / 4.6 / 5.1 | **11.5 / 12.9 / 14.1** |
+
+    `scripts/set_hz.py DISPLAY1 165` sets it.
+
 ## `--low-latency` (what it picks)
 
 | Monitor that is captured | Hand-over | Screen polling | Pacing | Scale | Bitrate (NVIDIA) |
