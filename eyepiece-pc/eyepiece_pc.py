@@ -309,12 +309,17 @@ def working_pipelines(ffmpeg, source, display, want_encoder=None, want_capture=N
     if source == 'test':
         captures = ['test']
     found = False
-    if want_capture == 'direct':
+    # direct (Desktop Duplication -> NVENC in this process) first: measured 5 ms from the screen
+    # to the encoded frame against 26+ ms for ffmpeg's ddagrab. ffmpeg grabbers stay as fallback.
+    if (want_capture in (None, 'direct') and source != 'test' and os.name == 'nt'
+            and want_encoder in (None, 'h264_nvenc')):
         import directenc
-        ok = directenc.available()
-        log('  try direct   + h264_nvenc: %s' % ('ok' if ok else 'no (needs Windows, PyAV with NVENC)'))
-        if ok:
+        why = directenc.available(display)
+        log('  try direct   + h264_nvenc: %s' % ('ok' if not why else 'no (%s)' % why))
+        if not why:
+            found = True
             yield 'direct', 'h264_nvenc'
+    if want_capture == 'direct':
         return
     for capture in captures:
         for encoder in encoders:

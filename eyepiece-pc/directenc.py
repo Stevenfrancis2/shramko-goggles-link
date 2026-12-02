@@ -16,16 +16,25 @@ import time
 WIDTH, HEIGHT = 1920, 1080
 
 
-def available():
-    """True when this PC can use the direct path (Windows, PyAV with h264_nvenc, numpy)."""
+def available(display=0):
+    """'' when this PC can use the direct path on this monitor, else the reason it can't
+    (needs Windows, PyAV with h264_nvenc, numpy, and a 1920x1080 monitor)."""
     try:
         import av
         import numpy  # noqa: F401
-        import ddacap  # noqa: F401
+        import ddacap
         av.codec.Codec('h264_nvenc', 'w')
-        return True
-    except Exception:  # noqa: BLE001
-        return False
+    except Exception as e:  # noqa: BLE001
+        return 'needs PyAV with NVIDIA encoding (%s)' % e
+    try:
+        cap = ddacap.DDACapture(display)
+        size = (cap.width, cap.height)
+        cap.close()
+    except Exception as e:  # noqa: BLE001
+        return 'screen grab failed (%s)' % e
+    if size != (WIDTH, HEIGHT):
+        return 'monitor is %dx%d, needs 1920x1080' % size
+    return ''
 
 
 class DirectSource:

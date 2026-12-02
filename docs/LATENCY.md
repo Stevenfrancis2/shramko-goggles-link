@@ -181,6 +181,23 @@ over the whole session: 291.
     Until the capture is fixed, use the original grab with the FLV hand-over:
     `--container flv --mbit 60` (no `--low-latency`).
 
+19. **Direct capture fixes it** (`--capture direct`, now tried first). `eyepiece-pc/ddacap.py`
+    drives Desktop Duplication with ctypes and blocks in `AcquireNextFrame`, so it wakes the moment
+    Windows presents a picture; `eyepiece-pc/directenc.py` copies it once into a PyAV frame and
+    encodes it with `h264_nvenc` in the same process (BGRA in, colour conversion on the card).
+    No ffmpeg command line, no pipe, no timer. Present time comes from Windows (QPC), so the
+    sender's out>send column now covers capture + encode:
+
+    | | present->encoded | present->handed to goggles display (total) | fps |
+    |---|---|---|---|
+    | ffmpeg ddagrab, original grab | 26-31 (clock strip) | about 40 | 85-88 |
+    | direct, bench (25 s) | 5.0 / 6.6 (p50/p95) | 12.4 / 15.4 / 16.4 | 75 (screen-limited) |
+    | direct, 4 min of flying Uncrashed | 5.5 / 12.1 / 13.2 | 13.4 / 19.6 / 21.6 | 81 average, 0 drops |
+
+    Add the goggles' display (6-9 ms push to latch). Pilot: "way better than earlier ... nearly
+    good". Still to do: why only about 81 new pictures/s in flight (game frame rate or missed
+    presents), the p95 jump of capture+encode under game load, adb transport (4.5 ms).
+
 ## `--low-latency` (what it picks)
 
 | Monitor that is captured | Hand-over | Screen polling | Pacing | Scale | Bitrate (NVIDIA) |
