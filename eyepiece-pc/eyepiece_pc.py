@@ -35,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'orchestrator'))
 import ep_protocol as ep  # noqa: E402
 import latency as lat  # noqa: E402
 from annexb import AccessUnitSplitter, is_idr  # noqa: E402
+from flvdemux import FlvDemuxer  # noqa: E402
 from _paths import bundled_exe  # noqa: E402
 
 WIDTH, HEIGHT = 1920, 1080
@@ -116,9 +117,12 @@ def _encoder_args(encoder, fps, mbit, keyframe_s):
 
 
 def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
-                    encoder='h264_nvenc', capture='ddagrab', out='pipe:1', zoom=1.0, capture_rate=0):
+                    encoder='h264_nvenc', capture='ddagrab', out='pipe:1', zoom=1.0, capture_rate=0, container='h264'):
     """Full ffmpeg command: grab the screen, fit it into 1920x1080, encode, write raw H.264.
 
+    container: 'h264' = raw Annex-B (each frame is released only when the next one starts, one frame
+    of delay); 'flv' = every frame is length-framed, so it is forwarded as soon as ffmpeg writes it
+    (flvdemux.FlvDemuxer rebuilds the AUD and SPS/PPS the goggles need).
     capture_rate: how often ddagrab polls the screen (0 = same as fps). Desktop Duplication only
     hands over a new picture when the screen changed, aligned to the monitor's refresh; polling at
     exactly the output rate on a high-refresh monitor misses about a third of them (measured:
@@ -150,6 +154,8 @@ def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
         cmd += ['-frames:v', str(frames)]
     if out == 'null':
         return cmd + ['-f', 'null', '-']
+    if container == 'flv':
+        return cmd + ['-flvflags', 'no_duration_filesize', '-f', 'flv', out]
     return cmd + ['-f', 'h264', out]
 
 
@@ -296,7 +302,8 @@ def session(args, ffmpeg, capture, encoder, fps):
     """
     cmd = encoder_command(ffmpeg, args.source, fps, args.mbit, args.display, args.keyframe_seconds,
                           frames=args.frames, encoder=encoder, capture=capture,
-                          zoom=getattr(args, 'zoom', 1.0), capture_rate=getattr(args, 'capture_rate', 0))
+                          zoom=getattr(args, 'zoom', 1.0), capture_rate=getattr(args, 'capture_rate', 0),
+                          container=getattr(args, 'container', 'h264'))
     try:
         sock = socket.create_connection((args.host, args.port), timeout=10)
     except OSError as e:
@@ -322,7 +329,16 @@ def session(args, ffmpeg, capture, encoder, fps):
         threading.Thread(target=ping_loop, args=(sock, send_lock, stop), daemon=True).start()
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
                                 creationflags=NO_WINDOW)
-        splitter = AccessUnitSplitter()
+        if getattr(args, 'container', 'h264') == 'flv':
+            splitter = FlvDemuxer()
+
+            def units(chunk):
+                return splitter.feed(chunk)
+        else:
+            splitter = AccessUnitSplitter()
+
+            def units(chunk):
+                return [(au, is_idr(au)) for au in splitter.feed(chunk)]
         t0 = time.monotonic()
         last = t0
         confirmed = False
@@ -335,8 +351,8 @@ def session(args, ffmpeg, capture, encoder, fps):
             t_chunk = lat.now_us()
             if t_au_start is None:
                 t_au_start = t_chunk
-            for i, au in enumerate(splitter.feed(chunk)):
-                key = is_idr(au)
+            for i, (au, key) in enumerate(units(chunk)):
+                key = bool(key)
                 # pts = send time on the PC clock (unique, increasing). The goggles echo it in
                 # EP_FRAME, which is how each displayed frame is matched to its PC stamps.
                 pts = max(lat.now_us(), last_pts + 1)
@@ -464,6 +480,9 @@ def parse_args(argv=None):
                    help='force one screen grabber')
     p.add_argument('--blind-seconds', type=float, default=10.0,
                    help='give up on an encoder when the goggles show nothing for this long')
+    p.add_argument('--container', choices=('h264', 'flv'), default='h264',
+                   help='how ffmpeg hands frames over: h264 = raw stream (one frame of delay), '
+                        'flv = framed, each frame forwarded at once')
     p.add_argument('--capture-rate', type=int, default=0, metavar='HZ',
                    help='how often to poll the screen with ddagrab (0 = same as --fps); the output stays at --fps')
     p.add_argument('--latency-log', metavar='CSV',

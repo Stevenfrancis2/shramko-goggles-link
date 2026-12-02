@@ -2,11 +2,11 @@
 # Shows FFmpeg's 100 fps test picture full screen (closes itself), streams it to the goggles for
 # -Frames frames per run and writes work/<name>.csv for scripts/latency_report.py.
 #   powershell -File scripts\latency_ab.ps1 -Name ab-base -Frames 6000
-#   powershell -File scripts\latency_ab.ps1 -Name ab-cap240 -Frames 6000 -SenderArgs '--capture-rate','240'
+#   powershell -File scripts\latency_ab.ps1 -Name ab-flv -Frames 6000 -SenderArgs '--capture-rate=240 --container=flv'
 param(
     [Parameter(Mandatory)] [string] $Name,
     [int] $Frames = 6000,
-    [string[]] $SenderArgs = @(),
+    [string] $SenderArgs = '',
     [string] $Ffplay = 'platform-tools\ff9\ffplay.exe'
 )
 $ErrorActionPreference = 'Stop'
@@ -19,7 +19,7 @@ $play = Start-Process (Resolve-Path $Ffplay).Path -PassThru -ArgumentList @(
     "testsrc2=size=1920x1080:rate=100:duration=$seconds")
 Start-Sleep -Seconds 2
 try {
-    & python -X utf8 eyepiece-pc\eyepiece_pc.py --quiet --frames $Frames --latency-log "work\$Name.csv" @SenderArgs
+    & python -X utf8 eyepiece-pc\eyepiece_pc.py --quiet --frames $Frames --latency-log "work\$Name.csv" @($SenderArgs -split ' ' | Where-Object { $_ })
 } finally {
     if (-not $play.HasExited) { $play.CloseMainWindow() | Out-Null }
 }

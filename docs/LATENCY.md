@@ -62,6 +62,7 @@ window. Gaps >15 ms = frames that came more than 1.5 frame periods after the pre
 | 0 | Baseline (v1.2.0 pipeline), desktop, 2026-12-02 | 5.0 / 31.6 / 37.0 | 4.4 / 8.1 / 10.4 | 3.3 / 6.2 / 8.8 | 15.0 / 39.2 / 46.1 | 99.1 | 92 | 3154 of 11386 | 14 | 5.1 / 37.2 | not filmed yet |
 | 0b | Baseline (v1.2.0 pipeline), **moving test picture** (reference for the rows below) | 8.4 / 21.0 / 35.3 | 3.6 / 5.6 / 7.3 | 3.4 / 5.1 / 6.2 | 15.5 / 27.6 / 42.4 | 100.0 | 0 | 1460 of 5485 | 1 | 8.5 / 35.5 | not filmed yet |
 | 1 | `--capture-rate 240`: ddagrab polls at 240 Hz, output stays 100 fps cfr | 8.7 / 17.8 / 21.8 | 3.4 / 4.1 / 5.0 | 3.3 / 3.8 / 4.4 | 15.4 / 24.7 / 28.7 | 100.0 | 0 | 588 of 5499 | 0 | 8.8 / 21.9 | not filmed yet |
+| 2 | row 1 + `--container flv`: FlvDemuxer, each frame forwarded the moment ffmpeg writes it | 0.1 / 0.1 / 0.2 | 3.5 / 4.9 / 5.8 | 3.3 / 4.0 / 5.2 | 6.9 / 8.7 / 9.9 | 100.0 fps | 0 | 868 of 5499 | 1 | 9.3 / 21.9 | not filmed yet |
 
 Other baseline values: clock-sync ping RTT 2.2 ms. Mean access unit 50 kB, IDR 77 kB.
 Worst single frame: total 747 ms, net 739 ms (one transport stall). Bridge drop counter
@@ -99,3 +100,8 @@ over the whole session: 291.
    (error -40), and `scale_d3d11` (ffmpeg 9.1) fails to set up its output frames (NV12 with
    `BIND_VIDEO_ENCODER`) on the RTX 5070 Ti. Keeping the CPU scale for now. The native helper
    (step 3) is the way to get a GPU-only path.
+7. **FLV removes the splitter hold completely.** out>send dropped from p95 17.8 ms to 0.15 ms,
+   and the measured total from p50/p95/p99 15.4/24.7/28.7 to 6.9/8.7/9.9 ms. The goggles' decoder
+   accepts the rebuilt access units: `roundtrip_frame.py h264_nvenc work/rt flv` read back a
+   complete, correct picture. The late-frame count (868) now shows ffmpeg's own output timing
+   directly, because the splitter no longer evens it out. Frame pacing is next.
