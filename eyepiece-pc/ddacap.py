@@ -1,0 +1,204 @@
+"""Desktop Duplication screen grab in pure Python (ctypes, no extra packages, Windows 8+).
+
+Unlike ffmpeg's ddagrab (which polls on a timer and was measured to queue 26-190 ms of pictures
+in front of the encoder), this blocks in AcquireNextFrame: Windows wakes it the moment a new
+picture is on the monitor, it is copied out once, and the caller encodes it right away.
+
+    cap = DDACapture(output_idx=0)
+    while True:
+        got = cap.grab(timeout_ms=50)          # None = screen unchanged
+        if got:
+            bgra, present_qpc_s = got          # numpy (H, W, 4) view, valid until the next grab()
+
+Part of Shramko Goggles Link (AGPL-3.0-or-later).
+"""
+import ctypes
+from ctypes import wintypes as W
+import uuid
+
+import numpy as np
+
+HRESULT = ctypes.c_long
+DXGI_ERROR_WAIT_TIMEOUT = 0x887A0027
+DXGI_ERROR_ACCESS_LOST = 0x887A0026
+DXGI_ERROR_NOT_FOUND = 0x887A0002
+
+
+class GUID(ctypes.Structure):
+    _fields_ = [('b', ctypes.c_ubyte * 16)]
+
+    @classmethod
+    def of(cls, s):
+        g = cls()
+        ctypes.memmove(g.b, uuid.UUID(s).bytes_le, 16)
+        return g
+
+
+IID_IDXGIFactory1 = GUID.of('770aae78-f26f-4dba-a829-253c83d1b387')
+IID_IDXGIOutput1 = GUID.of('00cddea8-939b-4b83-a340-a685226666cc')
+IID_ID3D11Texture2D = GUID.of('6f15aaf2-d208-4e89-9ab4-489535d34f9c')
+
+
+class DXGI_OUTPUT_DESC(ctypes.Structure):
+    _fields_ = [('DeviceName', W.WCHAR * 32), ('Desktop', W.RECT), ('Attached', W.BOOL),
+                ('Rotation', ctypes.c_uint), ('Monitor', W.HMONITOR)]
+
+
+class DXGI_OUTDUPL_FRAME_INFO(ctypes.Structure):
+    _fields_ = [('LastPresentTime', ctypes.c_longlong), ('LastMouseUpdateTime', ctypes.c_longlong),
+                ('AccumulatedFrames', ctypes.c_uint), ('RectsCoalesced', W.BOOL),
+                ('ProtectedContentMaskedOut', W.BOOL), ('PointerX', ctypes.c_long),
+                ('PointerY', ctypes.c_long), ('PointerVisible', W.BOOL),
+                ('TotalMetadataBufferSize', ctypes.c_uint), ('PointerShapeBufferSize', ctypes.c_uint)]
+
+
+class D3D11_TEXTURE2D_DESC(ctypes.Structure):
+    _fields_ = [('Width', ctypes.c_uint), ('Height', ctypes.c_uint), ('MipLevels', ctypes.c_uint),
+                ('ArraySize', ctypes.c_uint), ('Format', ctypes.c_uint), ('SampleCount', ctypes.c_uint),
+                ('SampleQuality', ctypes.c_uint), ('Usage', ctypes.c_uint), ('BindFlags', ctypes.c_uint),
+                ('CPUAccessFlags', ctypes.c_uint), ('MiscFlags', ctypes.c_uint)]
+
+
+class D3D11_MAPPED_SUBRESOURCE(ctypes.Structure):
+    _fields_ = [('pData', ctypes.c_void_p), ('RowPitch', ctypes.c_uint), ('DepthPitch', ctypes.c_uint)]
+
+
+def _call(obj, index, restype, *args):
+    """Call COM method `index` of the interface pointer `obj` (c_void_p)."""
+    vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    argtypes = [ctypes.c_void_p] + [ctypes.c_uint if isinstance(a, int) else ctypes.c_void_p
+                                    for a in args]
+    args = [a if isinstance(a, int) or a is None or isinstance(a, ctypes.c_void_p)
+            else ctypes.cast(a, ctypes.c_void_p) for a in args]
+    fn = ctypes.WINFUNCTYPE(restype, *argtypes)(vtbl[index])
+    return fn(obj, *args)
+
+
+def _hr(r, what):
+    if r is not None and r < 0:
+        raise OSError('%s failed: 0x%08X' % (what, r & 0xFFFFFFFF))
+
+
+def _release(p):
+    if p and p.value:
+        _call(p, 2, ctypes.c_ulong)
+        p.value = None
+
+
+class DDACapture:
+    def __init__(self, output_idx=0):
+        self.output_idx = output_idx
+        self.dupl = ctypes.c_void_p()
+        self.staging = ctypes.c_void_p()
+        self._held = False
+        self._open()
+
+    def _open(self):
+        dxgi, d3d11 = ctypes.windll.dxgi, ctypes.windll.d3d11
+        fac = ctypes.c_void_p()
+        _hr(dxgi.CreateDXGIFactory1(ctypes.byref(IID_IDXGIFactory1), ctypes.byref(fac)), 'CreateDXGIFactory1')
+        # outputs numbered like ffmpeg's ddagrab output_idx: across adapters in order
+        want, n, found = self.output_idx, 0, None
+        ai = 0
+        while found is None:
+            ad = ctypes.c_void_p()
+            if _call(fac, 12, HRESULT, ai, ctypes.byref(ad)) < 0:          # EnumAdapters1
+                break
+            oi = 0
+            while True:
+                out = ctypes.c_void_p()
+                if _call(ad, 7, HRESULT, oi, ctypes.byref(out)) < 0:       # EnumOutputs
+                    break
+                if n == want:
+                    found = (ad, out)
+                    break
+                _release(out)
+                n += 1
+                oi += 1
+            if found is None:
+                _release(ad)
+            ai += 1
+        _release(fac)
+        if found is None:
+            raise OSError('no monitor %d' % want)
+        ad, out = found
+        desc = DXGI_OUTPUT_DESC()
+        _call(out, 7, HRESULT, ctypes.byref(desc))
+        self.name = desc.DeviceName
+        self.left, self.top = desc.Desktop.left, desc.Desktop.top
+        self.width = desc.Desktop.right - desc.Desktop.left
+        self.height = desc.Desktop.bottom - desc.Desktop.top
+        self.device, self.ctx = ctypes.c_void_p(), ctypes.c_void_p()
+        level = ctypes.c_uint()
+        _hr(d3d11.D3D11CreateDevice(ad, 0, None, 0, None, 0, 7, ctypes.byref(self.device),
+                                    ctypes.byref(level), ctypes.byref(self.ctx)), 'D3D11CreateDevice')
+        out1 = ctypes.c_void_p()
+        _hr(_call(out, 0, HRESULT, ctypes.byref(IID_IDXGIOutput1), ctypes.byref(out1)), 'IDXGIOutput1')
+        _hr(_call(out1, 22, HRESULT, self.device, ctypes.byref(self.dupl)), 'DuplicateOutput')
+        for p in (out1, out, ad):
+            _release(p)
+        td = D3D11_TEXTURE2D_DESC(self.width, self.height, 1, 1, 87, 1, 0, 3, 0, 0x20000, 0)
+        _hr(_call(self.device, 5, HRESULT, ctypes.byref(td), None, ctypes.byref(self.staging)),
+            'CreateTexture2D')
+        self.info = DXGI_OUTDUPL_FRAME_INFO()
+        self.frame = np.empty((self.height, self.width, 4), np.uint8)
+        self.qpc_freq = ctypes.c_longlong()
+        ctypes.windll.kernel32.QueryPerformanceFrequency(ctypes.byref(self.qpc_freq))
+
+    def close(self):
+        if self._held:
+            _call(self.dupl, 14, HRESULT)
+            self._held = False
+        for p in (self.staging, self.dupl, self.ctx, self.device):
+            _release(p)
+
+    def reopen(self):
+        self.close()
+        self._open()
+
+    def grab(self, timeout_ms=50, into=None):
+        """Wait for the next new picture. Returns (bgra ndarray, present time in perf_counter
+        seconds) or None if the screen did not change within timeout_ms.
+        into=(address, linesize): copy the picture straight there instead (one memory copy);
+        the first element of the result is then None."""
+        if self._held:
+            _call(self.dupl, 14, HRESULT)                                   # ReleaseFrame
+            self._held = False
+        res = ctypes.c_void_p()
+        r = _call(self.dupl, 8, HRESULT, timeout_ms, ctypes.byref(self.info), ctypes.byref(res))
+        if (r & 0xFFFFFFFF) == DXGI_ERROR_WAIT_TIMEOUT:
+            return None
+        if (r & 0xFFFFFFFF) == DXGI_ERROR_ACCESS_LOST:
+            self.reopen()                                                   # mode change, fullscreen switch
+            return None
+        _hr(r, 'AcquireNextFrame')
+        self._held = True
+        if self.info.LastPresentTime == 0:                                  # only the mouse moved
+            _release(res)
+            return None
+        tex = ctypes.c_void_p()
+        _hr(_call(res, 0, HRESULT, ctypes.byref(IID_ID3D11Texture2D), ctypes.byref(tex)), 'Texture2D')
+        _release(res)
+        _call(self.ctx, 47, None, self.staging, tex)                        # CopyResource
+        _release(tex)
+        m = D3D11_MAPPED_SUBRESOURCE()
+        _hr(_call(self.ctx, 14, HRESULT, self.staging, 0, 1, 0, ctypes.byref(m)), 'Map')
+        try:
+            if into is not None:
+                dst, line = into
+                row = self.width * 4
+                if line == m.RowPitch:
+                    ctypes.memmove(dst, m.pData, row * self.height)
+                else:
+                    for y in range(self.height):
+                        ctypes.memmove(dst + y * line, m.pData + y * m.RowPitch, row)
+                return None, self.info.LastPresentTime / self.qpc_freq.value
+            src = np.ctypeslib.as_array(ctypes.cast(m.pData, ctypes.POINTER(ctypes.c_uint8)),
+                                        shape=(self.height, m.RowPitch))
+            self.frame[:] = src[:, :self.width * 4].reshape(self.height, self.width, 4)
+        finally:
+            _call(self.ctx, 15, None, self.staging, 0)                      # Unmap
+            # release the duplication frame now: Windows can prepare the next one meanwhile
+            _call(self.dupl, 14, HRESULT)
+            self._held = False
+        return self.frame, self.info.LastPresentTime / self.qpc_freq.value

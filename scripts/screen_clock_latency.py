@@ -67,6 +67,7 @@ def main():
     p.add_argument('--capture-rate', type=int, default=240)
     p.add_argument('--mbit', type=int, default=60)
     p.add_argument('--input-extra', default='', help='ffmpeg options put before the grab input')
+    p.add_argument('--direct', action='store_true', help='measure eyepiece-pc/directenc.py instead of ffmpeg')
     p.add_argument('--ffmpeg', default='', help='ffmpeg.exe to use for the sender command')
     a = p.parse_args()
     if a.mode:
@@ -107,23 +108,47 @@ def main():
     tick()
     root.update()
     time.sleep(0.5)
-    p_enc = subprocess.Popen(enc, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    p_dec = subprocess.Popen(dec, stdin=p_enc.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    p_enc.stdout.close()
     lat, stop = [], threading.Event()
-    th = threading.Thread(target=reader, args=(p_dec, lat, stop), daemon=True)
-    th.start()
+    if a.direct:
+        import av
+        import directenc
+        src = directenc.DirectSource(a.display)
+        dcc = av.CodecContext.create('h264', 'r')
+        dcc.flags |= av.codec.context.Flags.low_delay
+        dcc.thread_count = 1
+
+        def feed():
+            for au, _key, _t in src.frames(stop):
+                for fr in dcc.decode(av.Packet(au)):
+                    t = now_ms()
+                    y = fr.to_ndarray(format='gray')[H // 2, :W]
+                    code = 0
+                    for i in range(BITS):
+                        if y[i * BLOCK + BLOCK // 2] > 128:
+                            code |= 1 << i
+                    lat.append((t - code) & 0xFFFF)
+        threading.Thread(target=feed, daemon=True).start()
+        p_enc = p_dec = None
+    else:
+        p_enc = subprocess.Popen(enc, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        p_dec = subprocess.Popen(dec, stdin=p_enc.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        p_enc.stdout.close()
+    if p_dec:
+        threading.Thread(target=reader, args=(p_dec, lat, stop), daemon=True).start()
     t_end = time.time() + a.seconds
     while time.time() < t_end:
         root.update()
         time.sleep(0.001)
     stop.set()
     for pr in (p_enc, p_dec):
-        pr.kill()
+        if pr:
+            pr.kill()
     root.destroy()
     lat = [x for x in lat[30:] if x < 5000]
     if len(lat) < 20:
         sys.exit('too few frames (%d)' % len(lat))
+    if a.direct:
+        a.pacing, a.capture_rate = 'DIRECT', 0
     print('pacing %s poll %d: frames %d (%.0f/s)  screen->decoded ms: min %d p50 %d p95 %d p99 %d max %d'
           % (a.pacing, a.capture_rate, len(lat), len(lat) / (a.seconds - 0.3), min(lat), pct(lat, 50),
              pct(lat, 95), pct(lat, 99), max(lat)))

@@ -41,7 +41,7 @@ from _paths import bundled_exe  # noqa: E402
 WIDTH, HEIGHT = 1920, 1080
 IS_MAC = sys.platform == 'darwin'
 ALL_ENCODERS = ['h264_nvenc', 'h264_amf', 'h264_qsv', 'h264_videotoolbox', 'libx264']
-ALL_CAPTURES = ['ddagrab', 'gdigrab', 'avfoundation']
+ALL_CAPTURES = ['ddagrab', 'gdigrab', 'avfoundation', 'direct']
 # macOS: Apple's hardware encoder (VideoToolbox) first, then the processor. Screen via AVFoundation.
 ENCODERS = ['h264_videotoolbox', 'libx264'] if IS_MAC else ['h264_nvenc', 'h264_amf', 'h264_qsv', 'libx264']
 ENCODER_NAMES = {'h264_nvenc': 'NVIDIA', 'h264_amf': 'AMD', 'h264_qsv': 'Intel',
@@ -309,6 +309,13 @@ def working_pipelines(ffmpeg, source, display, want_encoder=None, want_capture=N
     if source == 'test':
         captures = ['test']
     found = False
+    if want_capture == 'direct':
+        import directenc
+        ok = directenc.available()
+        log('  try direct   + h264_nvenc: %s' % ('ok' if ok else 'no (needs Windows, PyAV with NVENC)'))
+        if ok:
+            yield 'direct', 'h264_nvenc'
+        return
     for capture in captures:
         for encoder in encoders:
             fps = SOFTWARE_FPS if encoder == 'libx264' else 100
@@ -423,13 +430,18 @@ class LatencyFlasher(threading.Thread):
         root.mainloop()
 
 
+class _SessionDone(Exception):
+    """The direct capture loop ended normally."""
+
+
 def session(args, ffmpeg, capture, encoder, fps):
     """One connection to the goggles with one grabber + encoder.
 
     Returns a dict: reason ('lost' = goggles gone, 'ended' = ffmpeg stopped, 'blind' = the
     goggles never displayed a frame), shown, sent, seconds, err.
     """
-    cmd = encoder_command(ffmpeg, args.source, fps, args.mbit, args.display, args.keyframe_seconds,
+    cmd = None if capture == 'direct' else encoder_command(
+                          ffmpeg, args.source, fps, args.mbit, args.display, args.keyframe_seconds,
                           frames=args.frames, encoder=encoder, capture=capture,
                           zoom=getattr(args, 'zoom', 1.0), capture_rate=getattr(args, 'capture_rate', 0),
                           container=getattr(args, 'container', 'h264'),
@@ -458,6 +470,55 @@ def session(args, ffmpeg, capture, encoder, fps):
                              daemon=True)
         t.start()
         threading.Thread(target=ping_loop, args=(sock, send_lock, stop), daemon=True).start()
+        t0 = time.monotonic()
+        state = dict(last=t0, confirmed=False, last_pts=0)
+
+        def send_au(au, key, t_out):
+            key = bool(key)
+            # pts = send time on the PC clock (unique, increasing). The goggles echo it in
+            # EP_FRAME, which is how each displayed frame is matched to its PC stamps.
+            pts = max(lat.now_us(), state['last_pts'] + 1)
+            state['last_pts'] = pts
+            stats['lat'].on_sent(pts, t_out, pts, len(au), key)
+            with send_lock:
+                sock.sendall(ep.video_msg(au, pts, key))
+            stats['sent'] += 1
+            stats['keys'] += key
+            stats['bytes'] += len(au)
+
+        def housekeeping():
+            """Picture confirmation, blind check, status lines. False = stop this session."""
+            now = time.monotonic()
+            if not state['confirmed'] and stats['shown'] >= 30:
+                state['confirmed'] = True
+                args.on_picture(capture, encoder, fps, stats)
+            if not state['confirmed'] and now - t0 > args.blind_seconds and stats['sent'] > fps * 3:
+                result['reason'] = 'blind'
+                return False
+            if now - state['last'] >= 3:
+                dt = now - state['last']
+                line = ("send %5.1f fps avg | %5.1f Mbit/s | keys %d | shown %d dropped %d decode %dus"
+                        % (stats['sent'] / max(now - t0, 1e-6), stats['bytes'] * 8 / dt / 1e6, stats['keys'],
+                           stats['shown'], stats['dropped'], stats['decode_us']))
+                args.on_stats(line)
+                args.on_stats(stats['lat'].status_line())
+                stats['bytes'] = 0
+                state['last'] = now
+            return True
+
+        if capture == 'direct':
+            # in-process Desktop Duplication -> NVENC; t_out = when Windows presented the picture,
+            # so the log's out>send column covers capture + encode
+            import directenc
+            src = directenc.DirectSource(args.display, fps, args.mbit or 60, args.keyframe_seconds)
+            try:
+                for au, key, t_present in src.frames(stop):
+                    send_au(au, key, int(t_present * 1e6))
+                    if not housekeeping() or (args.frames and stats['sent'] >= args.frames):
+                        break
+            finally:
+                src.close()
+            raise _SessionDone()
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
                                 creationflags=NO_WINDOW)
         if getattr(args, 'container', 'h264') == 'flv':
@@ -470,11 +531,7 @@ def session(args, ffmpeg, capture, encoder, fps):
 
             def units(chunk):
                 return [(au, is_idr(au)) for au in splitter.feed(chunk)]
-        t0 = time.monotonic()
-        last = t0
-        confirmed = False
         t_au_start = None       # when the first byte of the AU held in the splitter came from ffmpeg
-        last_pts = 0
         while not stop.is_set():
             chunk = proc.stdout.read(1 << 16)
             if not chunk:
@@ -483,34 +540,12 @@ def session(args, ffmpeg, capture, encoder, fps):
             if t_au_start is None:
                 t_au_start = t_chunk
             for i, (au, key) in enumerate(units(chunk)):
-                key = bool(key)
-                # pts = send time on the PC clock (unique, increasing). The goggles echo it in
-                # EP_FRAME, which is how each displayed frame is matched to its PC stamps.
-                pts = max(lat.now_us(), last_pts + 1)
-                last_pts = pts
-                stats['lat'].on_sent(pts, t_au_start if i == 0 else t_chunk, pts, len(au), key)
-                with send_lock:
-                    sock.sendall(ep.video_msg(au, pts, key))
-                stats['sent'] += 1
-                stats['keys'] += key
-                stats['bytes'] += len(au)
+                send_au(au, key, t_au_start if i == 0 else t_chunk)
             t_au_start = t_chunk if splitter.buf else None
-            now = time.monotonic()
-            if not confirmed and stats['shown'] >= 30:
-                confirmed = True
-                args.on_picture(capture, encoder, fps, stats)
-            if not confirmed and now - t0 > args.blind_seconds and stats['sent'] > fps * 3:
-                result['reason'] = 'blind'
+            if not housekeeping():
                 break
-            if now - last >= 3:
-                dt = now - last
-                line = ("send %5.1f fps avg | %5.1f Mbit/s | keys %d | shown %d dropped %d decode %dus"
-                        % (stats['sent'] / max(now - t0, 1e-6), stats['bytes'] * 8 / dt / 1e6, stats['keys'],
-                           stats['shown'], stats['dropped'], stats['decode_us']))
-                args.on_stats(line)
-                args.on_stats(stats['lat'].status_line())
-                stats['bytes'] = 0
-                last = now
+    except _SessionDone:
+        pass
     except OSError as e:
         stats['lost'] = True
         result['err'] = str(e)
@@ -548,8 +583,11 @@ def run(args, log=print):
     for capture, encoder in pipelines:
         fps = args.fps or (SOFTWARE_FPS if encoder == 'libx264' else 100)
         tried.append('%s+%s' % (capture, encoder))
-        apply_low_latency(args, ffmpeg, capture, encoder, fps, log=log)
-        args._gpu_direct = use_gpu_direct(args, ffmpeg, capture, encoder)
+        if capture != 'direct':
+            apply_low_latency(args, ffmpeg, capture, encoder, fps, log=log)
+            args._gpu_direct = use_gpu_direct(args, ffmpeg, capture, encoder)
+        else:
+            args._gpu_direct = False
         log('Streaming with %s (%s), %d frames per second%s.' % (ENCODER_NAMES.get(encoder, encoder), capture, fps,
             ', screen goes straight into the encoder (1080p, no processor copy)' if args._gpu_direct else ''))
         quick_fails = 0
