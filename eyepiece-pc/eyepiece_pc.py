@@ -116,6 +116,15 @@ def _encoder_args(encoder, fps, mbit, keyframe_s):
     raise ValueError('unknown encoder %r' % encoder)
 
 
+def rate_gate(fps, depth=1.5):
+    """ffmpeg select expression: pass screen pictures as they come but never more than `fps` per
+    second on average (token bucket, `depth` frames deep). ddagrab stamps a picture when its 240 Hz
+    poll picks it up (+-4 ms), so a 100 Hz screen arrives 6..14 ms apart; a fixed minimum gap of
+    95% of a frame dropped a third of the real frames (64 fps on the goggles, measured)."""
+    return (r"st(0\,min(%g\,ld(0)+(t-ld(1))*%d))*0+st(1\,t)*0+"
+            r"if(gte(ld(0)\,1)\,st(0\,ld(0)-1)*0+1\,0)" % (depth, fps))
+
+
 def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
                     encoder='h264_nvenc', capture='ddagrab', out='pipe:1', zoom=1.0, capture_rate=0, container='h264',
                     pacing='cfr', gpu_direct=False):
@@ -162,9 +171,7 @@ def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
         if pacing == 'gpu':
             pre = 'fps=%d,' % fps
         elif pacing == 'passthrough':
-            # never faster than the goggles' panel: drop a new screen picture that comes less than
-            # 95% of a frame period after the last one sent (an uncapped game on the monitor)
-            pre = "select='isnan(prev_selected_t)+gte(t-prev_selected_t\\,%.5f)'," % (0.95 / fps)
+            pre = "select='%s'," % rate_gate(fps)
         vf = pre + ('' if gpu_direct else 'hwdownload,format=bgra,' + fit)
         if vf.endswith(','):
             vf = vf[:-1]

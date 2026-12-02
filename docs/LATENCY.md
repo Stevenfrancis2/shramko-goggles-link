@@ -72,6 +72,10 @@ window. Gaps >15 ms = frames that came more than 1.5 frame periods after the pre
 | 7 | row 5 + `--pacing passthrough` (each new screen picture sent as it appears). Bitrate bug: 31 kB frames | 0.0 / 0.1 / 0.1 | 2.6 / 3.2 / 3.9 | 3.0 / 3.5 / 4.2 | 5.7 / 6.6 / 7.8 | 92.3 fps | 0 | 169 | 1 | 10.8 / 17.3 | not filmed yet |
 | 8 | row 7 + `--gpu-direct`. Same bitrate bug | 0.0 / 0.1 / 0.1 | 2.6 / 3.1 / 4.1 | 3.0 / 3.6 / 4.2 | 5.7 / 6.5 / 7.9 | 94.4 fps | 0 | 128 | 1 | 10.6 / 17.6 | not filmed yet |
 | 9 | **`--low-latency`** on the 100 Hz 1080p monitor: rows 2+3+8, bitrate fixed (75 kB frames) | 0.1 / 0.1 / 0.2 | 4.2 / 5.1 / 6.4 | 3.7 / 4.3 / 5.2 | 8.1 / 9.3 / 10.7 | 93.6 fps | 0 | 156 | 1 | 10.7 / 17.0 | not filmed yet |
+| 10 | Sim session (Uncrashed, uncapped about 139 fps) with row 9 + the 95% rate gate: felt worse than the original. Measured afterwards with the moving picture on monitor 2: **64 fps** on the goggles | 0.1 / 0.2 / 0.3 | 4.3 / 5.0 / 6.2 | 3.7 / 4.2 / 4.7 | 8.2 / 9.2 / 10.3 | 63.9 fps | 0 | 1264 | 1 | 13.7 / 26.0 | not filmed yet |
+| 11 | row 10 with the token-bucket rate gate (`rate_gate`, 100/s average, 1.5 frames deep) | 0.1 / 0.3 / 0.3 | 4.4 / 5.2 / 6.5 | 3.8 / 4.3 / 5.3 | 8.3 / 9.5 / 10.8 | 91.7 fps | 0 | 124 | 1 | 11.3 / 19.0 | not filmed yet |
+| 12 | row 11, test picture at 200 fps on the 100 Hz monitor (like an uncapped game) | 0.1 / 0.2 / 0.3 | 4.4 / 5.3 / 6.5 | 3.8 / 4.3 / 5.3 | 8.3 / 9.5 / 10.8 | 89.5 fps | 0 | 166 | 1 | 11.6 / 21.5 | not filmed yet |
+| 12b | original pipeline (no flags), same 200 fps picture, for comparison | 12.0 / 22.9 / 36.0 | 3.7 / 6.5 / 8.5 | 3.5 / 5.6 / 7.0 | 18.2 / 29.9 / 43.3 | 100.0 fps | 0 | 690 | 1 | 12.1 / 36.1 | not filmed yet |
 
 Other baseline values: clock-sync ping RTT 2.2 ms. Mean access unit 50 kB, IDR 77 kB.
 Worst single frame: total 747 ms, net 739 ms (one transport stall). Bridge drop counter
@@ -138,14 +142,35 @@ over the whole session: 291.
     shows only about 94 of 100 pictures a second (measured on the screen). A sim capped at 100 fps
     is the real test.
 
+14. **The racing session felt worse because `--low-latency` showed only 64 fps.** The rate gate from
+    finding 10 dropped a picture that came less than 95% of a frame period after the last one.
+    ddagrab stamps a picture when its 240 Hz poll picks it up (+-4 ms), so a steady 100 Hz screen
+    arrives 6 to 14 ms apart, and a third of the real pictures were thrown away (row 10). None of
+    the latency columns showed it; only shown fps and the gap columns did. The gate is now a token
+    bucket (`rate_gate`): at most 100 pictures per second on average, 1.5 deep. Offline, a 100, 144
+    and 240 fps source all come out at 96-100/s. On the goggles: 91.7 fps (row 11), the same as
+    with no gate at all (91.3), so the gate no longer drops real pictures.
+15. **The goggles' display adds 6 ms and does not queue.** Bridge `-M` (push to the refresh that
+    latches the frame): p50 5.5-6.9, p95 10.5-11.0, max 11-13 ms in every mode, which is half a
+    refresh plus about 1 ms. The display timestamp (`EYEPIECE_DISP_TS`) is not making the panel hold
+    frames, so it stays `keep`. Add these 6 ms to every "total" above to get encoder-to-panel.
+16. **Display variable refresh (`-Q`) is refused on this firmware:** `duss_hal_display_qsync_set`
+    returns -1009, so the panel can't be made to wait for a frame. The panel runs at the source
+    rate (refresh interval p50 10.01 ms with a 100 Hz monitor).
+17. **Remaining 4-10% missing pictures are on the capture side**, not the link: ddagrab on its own
+    gets 94-96 new pictures per second from the test player on the 100 Hz monitor, whatever the
+    poll rate (240, 500, 1000).
+
 ## `--low-latency` (what it picks)
 
 | Monitor that is captured | Hand-over | Screen polling | Pacing | Scale | Bitrate (NVIDIA) |
 |---|---|---|---|---|---|
-| refresh = 100 Hz, 1920x1080 | FLV | 240 Hz | passthrough | none, screen straight into NVENC | 60 Mbit/s |
-| refresh = 100 Hz, other size | FLV | 240 Hz | passthrough | processor | 60 Mbit/s |
-| any other refresh rate | FLV | 240 Hz | cfr 100 fps | processor (or none at 1080p) | 60 Mbit/s |
+| refresh = 100 Hz | FLV | 240 Hz | passthrough + `rate_gate` (max 100/s) | processor | 60 Mbit/s |
+| any other refresh rate | FLV | 240 Hz | cfr 100 fps | processor | 60 Mbit/s |
 
-Measured with the moving test picture, ms p50/p95/p99 from ffmpeg output to goggles display:
-**8.1 / 9.3 / 10.7**, 0 drops (row 9). The baseline (row 0b) was 15.5 / 27.6 / 42.4.
+`--gpu-direct` is left out (it built up a 50-100 ms backlog in the sim, see the commit log).
+
+Encoder output to goggles decode, ms p50/p95/p99, moving picture on monitor 2 (row 11):
+**8.3 / 9.5 / 10.8**, 0 drops. Plus 6 ms on the goggles' display (finding 15).
+Original pipeline on the same picture (row 12b): 18.2 / 29.9 / 43.3, with frames arriving in bursts.
 Not the default yet: it becomes the default after a racing-sim session and the camera test.

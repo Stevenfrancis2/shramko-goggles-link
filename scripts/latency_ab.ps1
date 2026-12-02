@@ -8,7 +8,8 @@ param(
     [int] $Frames = 6000,
     [string] $SenderArgs = '',
     [string] $Ffplay = 'platform-tools\ff9\ffplay.exe',
-    [string] $At = ''          # 'left,top' of the monitor to show the picture on (borderless window); '' = main, full screen
+    [string] $At = '',         # 'left,top' of the monitor to show the picture on (borderless window); '' = main, full screen
+    [int] $Rate = 100           # test picture frame rate (above the monitor rate = like an uncapped game)
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -19,7 +20,7 @@ $where = @('-fs')
 if ($At) { $x, $y = $At -split ','; $where = @('-noborder', '-alwaysontop', '-left', $x, '-top', $y, '-x', '1920', '-y', '1080') }
 $play = Start-Process (Resolve-Path $Ffplay).Path -PassThru -ArgumentList (@(
     '-hide_banner', '-loglevel', 'error', '-autoexit') + $where + @('-f', 'lavfi',
-    "testsrc2=size=1920x1080:rate=100:duration=$seconds"))
+    "testsrc2=size=1920x1080:rate=$($Rate):duration=$seconds"))
 Start-Sleep -Seconds 2
 try {
     & python -X utf8 eyepiece-pc\eyepiece_pc.py --quiet --frames $Frames --latency-log "work\$Name.csv" @($SenderArgs -split ' ' | Where-Object { $_ })
