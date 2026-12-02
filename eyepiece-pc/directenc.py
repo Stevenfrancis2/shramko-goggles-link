@@ -38,7 +38,7 @@ def available(display=0):
 
 
 class DirectSource:
-    def __init__(self, display=0, fps=100, mbit=60, keyframe_s=1, max_fps=None):
+    def __init__(self, display=0, fps=100, mbit=60, keyframe_s=1, max_fps=None, preset='p1'):
         import av
         import ddacap
         self.av = av
@@ -59,7 +59,11 @@ class DirectSource:
         cc.gop_size = self.period
         cc.max_b_frames = 0
         cc.options = {
-            'preset': 'p1', 'tune': 'ull', 'rc': 'cbr', 'zerolatency': '1', 'delay': '0',
+            # p1: fastest (encode 2.4 ms; p4 measured +1 ms on the goggles).
+            # VBR capped at the old CBR rate (same maxrate + VBV): a hard frame is exactly
+            # as big as before (same quality in fast motion), an easy one is smaller and crosses
+            # the cable sooner (about 0.045 ms per kB). CBR padded every frame to mbit/fps.
+            'preset': preset, 'tune': 'ull', 'rc': 'vbr', 'zerolatency': '1', 'delay': '0',
             'profile': 'high', 'level': '5.1', 'maxrate': str(bitrate),
             'bufsize': str(max(bitrate * 2 // fps, 200_000)), 'refs': '1', 'forced-idr': '1',
             'aud': '1', 'bf': '0',

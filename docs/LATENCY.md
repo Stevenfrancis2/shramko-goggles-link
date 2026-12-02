@@ -213,6 +213,20 @@ over the whole session: 291.
 
     `scripts/set_hz.py DISPLAY1 165` sets it.
 
+22. **Encoder: p1 preset, VBR capped at the old CBR rate.** p4 costs +1 ms on the goggles
+    (encode 3.1 vs 2.4 ms). CBR padded every frame to mbit/fps (75 kB at 60 Mbit/s), and the cable
+    costs about 0.045 ms per kB (40/60/80 Mbit: net p50 3.3/4.5/5.1 ms). VBR with
+    maxrate = bitrate and the same VBV keeps a hard frame exactly as big as before and sends easy
+    frames small. VBR with a quality target (`cq 19`) is out: its IDRs grew to 460 kB, a 28 ms
+    hitch every second. 15 s, uncapped Uncrashed, 165 Hz monitor, on the goggles:
+
+    | encoder | mean / IDR kB | net p50/p99 | total p50/p95/p99 |
+    |---|---|---|---|
+    | p1 CBR | 75 / 109 | 4.5 / 6.4 | 11.5 / 12.9 / 14.1 |
+    | p4 CBR | 75 / 111 | 4.3 / 6.2 | 12.4 / 13.8 / 14.7 |
+    | p1 VBR cq 19 | 5 / 460 | 1.5 / 12.4 | 8.1 / 9.7 / 28.4 |
+    | **p1 VBR capped** | 19 / 113 | 2.2 / 5.0 | **8.8 / 9.7 / 12.1** |
+
 ## `--low-latency` (what it picks)
 
 | Monitor that is captured | Hand-over | Screen polling | Pacing | Scale | Bitrate (NVIDIA) |
