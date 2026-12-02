@@ -435,6 +435,13 @@ class LatencyFlasher(threading.Thread):
         root.mainloop()
 
 
+def _ep_codec(args, capture):
+    """Eyepiece codec id: HEVC only on the direct path with --codec hevc."""
+    if capture == 'direct' and getattr(args, 'codec', 'h264') == 'hevc':
+        return ep.EP_CODEC_HEVC
+    return ep.EP_CODEC_H264
+
+
 class _SessionDone(Exception):
     """The direct capture loop ended normally."""
 
@@ -467,7 +474,7 @@ def session(args, ffmpeg, capture, encoder, fps):
     proc = None
     try:
         with send_lock:
-            sock.sendall(ep.stream_msg(WIDTH, HEIGHT, fps))
+            sock.sendall(ep.stream_msg(WIDTH, HEIGHT, fps, codec=_ep_codec(args, capture)))
             if args.headtrack:
                 sock.sendall(ep.ctrl_msg(ep.EP_OP_HEADTRACK, 1))
         opentrack = OpentrackForwarder(args.opentrack_port)
@@ -486,7 +493,7 @@ def session(args, ffmpeg, capture, encoder, fps):
             state['last_pts'] = pts
             stats['lat'].on_sent(pts, t_out, pts, len(au), key)
             with send_lock:
-                sock.sendall(ep.video_msg(au, pts, key))
+                sock.sendall(ep.video_msg(au, pts, key, codec=_ep_codec(args, capture)))
             stats['sent'] += 1
             stats['keys'] += key
             stats['bytes'] += len(au)
@@ -515,7 +522,8 @@ def session(args, ffmpeg, capture, encoder, fps):
             # in-process Desktop Duplication -> NVENC; t_out = when Windows presented the picture,
             # so the log's out>send column covers capture + encode
             import directenc
-            src = directenc.DirectSource(args.display, fps, args.mbit or 60, args.keyframe_seconds)
+            src = directenc.DirectSource(args.display, fps, args.mbit or 60, args.keyframe_seconds,
+                                         codec=getattr(args, 'codec', 'h264'))
             try:
                 for au, key, t_present in src.frames(stop):
                     send_au(au, key, int(t_present * 1e6))
@@ -646,6 +654,8 @@ def parse_args(argv=None):
                         '(1 = whole screen, 1.5 = 1.5x, 2 = half the screen filling the view)')
     p.add_argument('--fps', type=int, default=0, choices=(0, 60, 75, 90, 100, 120),
                    help='0 = automatic (100 on a graphics card encoder, 60 on the processor)')
+    p.add_argument('--codec', choices=('h264', 'hevc'), default='h264',
+                   help='video format on the direct path (hevc: sharper at the same size)')
     p.add_argument('--mbit', type=int, default=None, help='bitrate (default 40; 60 with --low-latency on NVIDIA)')
     p.add_argument('--low-latency', action='store_true',
                    help='lowest delay and steadiest frame rate (measured, see docs/LATENCY.md): FLV hand-over, '

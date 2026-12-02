@@ -38,7 +38,7 @@ def available(display=0):
 
 
 class DirectSource:
-    def __init__(self, display=0, fps=100, mbit=60, keyframe_s=1, max_fps=None, preset='p1'):
+    def __init__(self, display=0, fps=100, mbit=60, keyframe_s=1, max_fps=None, preset='p1', codec='h264'):
         import av
         import ddacap
         self.av = av
@@ -50,7 +50,8 @@ class DirectSource:
         self.max_fps = max_fps or fps
         self.period = fps * keyframe_s
         bitrate = int(mbit * 1_000_000)
-        cc = av.CodecContext.create('h264_nvenc', 'w')
+        self.codec = codec
+        cc = av.CodecContext.create('hevc_nvenc' if codec == 'hevc' else 'h264_nvenc', 'w')
         cc.width, cc.height = WIDTH, HEIGHT
         cc.pix_fmt = 'bgra'                     # NVENC converts to YUV on the graphics card
         cc.time_base = Fraction(1, 1000)        # pts in ms of present time
@@ -64,10 +65,12 @@ class DirectSource:
             # as big as before (same quality in fast motion), an easy one is smaller and crosses
             # the cable sooner (about 0.045 ms per kB). CBR padded every frame to mbit/fps.
             'preset': preset, 'tune': 'ull', 'rc': 'vbr', 'zerolatency': '1', 'delay': '0',
-            'profile': 'high', 'level': '5.1', 'maxrate': str(bitrate),
+            'profile': 'main' if codec == 'hevc' else 'high', 'level': '5.1', 'maxrate': str(bitrate),
             'bufsize': str(max(bitrate * 2 // fps, 200_000)), 'refs': '1', 'forced-idr': '1',
             'aud': '1', 'bf': '0',
         }
+        if codec == 'hevc':
+            cc.options = {k: v for k, v in cc.options.items() if k != 'level'}   # hevc_nvenc: auto
         cc.open()
         self.cc = cc
         self.stats = dict(thinned=0, queued_max=0)
