@@ -32,7 +32,7 @@ VERSION_FILE = os.path.join(ROOT, 'installer-out', 'version_info.generated.txt')
 with open(VERSION_FILE, 'w', encoding='utf-8') as _f:
     _f.write(_info)
 
-hiddenimports = ['_paths', 'goggles_usb', 'deploy_goggles3', 'duml', 'eyepiece_pc', 'ep_protocol', 'annexb',
+hiddenimports = ['_paths', 'goggles_usb', 'deploy_goggles3', 'duml', 'eyepiece_pc', 'ep_protocol', 'annexb', 'latency',
                  'winpnp', 'winreg']
 hiddenimports += collect_submodules('usb')
 

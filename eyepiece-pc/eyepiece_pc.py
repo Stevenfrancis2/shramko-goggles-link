@@ -33,6 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'orchestrator'))
 import ep_protocol as ep  # noqa: E402
+import latency as lat  # noqa: E402
 from annexb import AccessUnitSplitter, is_idr  # noqa: E402
 from _paths import bundled_exe  # noqa: E402
 
@@ -213,6 +214,12 @@ def reader_loop(sock, stats, opentrack, stop, on_log):
                 stats['shown'] += 1
                 stats['dropped'] = fr['dropped']
                 stats['decode_us'] = fr['decode_us']
+                if stats.get('lat'):
+                    stats['lat'].on_frame(fr)
+            elif mtype == ep.EP_PONG and len(payload) >= 16:
+                t_pc, t_dev = struct.unpack_from('<QQ', payload)
+                if stats.get('lat'):
+                    stats['lat'].on_pong(t_pc, t_dev)
             elif mtype == ep.EP_INFO:
                 stats['info'] = ep.parse_info(payload)
             elif mtype == ep.EP_LOG:
@@ -223,6 +230,55 @@ def reader_loop(sock, stats, opentrack, stop, on_log):
                     on_log(line)
     stats['lost'] = True
     stop.set()
+
+
+def ping_loop(sock, send_lock, stop, period=0.5):
+    """EP_PING every `period` s; the goggles' EP_PONG gives the clock offset (latency.ClockSync)."""
+    while not stop.is_set():
+        try:
+            with send_lock:
+                sock.sendall(ep.ping_msg(lat.now_us()))
+        except OSError:
+            break
+        stop.wait(period)
+
+
+class LatencyFlasher(threading.Thread):
+    """--latency-test: a borderless, always-on-top full-screen window that switches between
+    white and black every `frames` frames, for filming the monitor and the goggles' lens side by
+    side with a high-speed camera (glass-to-glass latency = time between the two flips)."""
+
+    def __init__(self, frames, fps, log=print):
+        super().__init__(daemon=True)
+        self.period = frames / float(fps)
+        self.log = log
+        self.flips = 0
+
+    def run(self):
+        try:
+            import tkinter as tk
+        except ImportError as e:
+            self.log('latency test: tkinter not available (%s)' % e)
+            return
+        root = tk.Tk()
+        root.overrideredirect(True)
+        root.attributes('-topmost', True)
+        root.geometry('%dx%d+0+0' % (root.winfo_screenwidth(), root.winfo_screenheight()))
+        root.configure(bg='black', cursor='none')
+        root.bind('<Escape>', lambda _e: root.destroy())
+        t0 = time.perf_counter()
+        state = [False]
+
+        def tick():
+            state[0] = not state[0]
+            root.configure(bg='white' if state[0] else 'black')
+            self.flips += 1
+            nxt = t0 + (self.flips + 1) * self.period          # no drift: scheduled from t0
+            root.after(max(1, int((nxt - time.perf_counter()) * 1000)), tick)
+        root.after(int(self.period * 1000), tick)
+        self.log('latency test: screen flips white/black every %.0f ms (Esc closes the box)'
+                 % (self.period * 1000))
+        root.mainloop()
 
 
 def session(args, ffmpeg, capture, encoder, fps):
@@ -241,34 +297,50 @@ def session(args, ffmpeg, capture, encoder, fps):
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     sock.settimeout(None)
     stats = dict(sent=0, keys=0, bytes=0, shown=0, dropped=0, decode_us=0, pose=None, info=None,
-                 goggles_log=[], lost=False)
+                 goggles_log=[], lost=False,
+                 lat=lat.LatencyStats(window=fps * 10, csv_path=getattr(args, 'latency_log', None)))
     stop = threading.Event()
+    send_lock = threading.Lock()
     result = dict(reason='ended', shown=0, sent=0, seconds=0.0, err='')
     proc = None
     try:
-        sock.sendall(ep.stream_msg(WIDTH, HEIGHT, fps))
-        if args.headtrack:
-            sock.sendall(ep.ctrl_msg(ep.EP_OP_HEADTRACK, 1))
+        with send_lock:
+            sock.sendall(ep.stream_msg(WIDTH, HEIGHT, fps))
+            if args.headtrack:
+                sock.sendall(ep.ctrl_msg(ep.EP_OP_HEADTRACK, 1))
         opentrack = OpentrackForwarder(args.opentrack_port)
         t = threading.Thread(target=reader_loop, args=(sock, stats, opentrack, stop, args.on_goggles_log),
                              daemon=True)
         t.start()
+        threading.Thread(target=ping_loop, args=(sock, send_lock, stop), daemon=True).start()
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
                                 creationflags=NO_WINDOW)
         splitter = AccessUnitSplitter()
         t0 = time.monotonic()
         last = t0
         confirmed = False
+        t_au_start = None       # when the first byte of the AU held in the splitter came from ffmpeg
+        last_pts = 0
         while not stop.is_set():
             chunk = proc.stdout.read(1 << 16)
             if not chunk:
                 break
-            for au in splitter.feed(chunk):
+            t_chunk = lat.now_us()
+            if t_au_start is None:
+                t_au_start = t_chunk
+            for i, au in enumerate(splitter.feed(chunk)):
                 key = is_idr(au)
-                sock.sendall(ep.video_msg(au, int(time.monotonic() * 1e6), key))
+                # pts = send time on the PC clock (unique, increasing). The goggles echo it in
+                # EP_FRAME, which is how each displayed frame is matched to its PC stamps.
+                pts = max(lat.now_us(), last_pts + 1)
+                last_pts = pts
+                stats['lat'].on_sent(pts, t_au_start if i == 0 else t_chunk, pts, len(au), key)
+                with send_lock:
+                    sock.sendall(ep.video_msg(au, pts, key))
                 stats['sent'] += 1
                 stats['keys'] += key
                 stats['bytes'] += len(au)
+            t_au_start = t_chunk if splitter.buf else None
             now = time.monotonic()
             if not confirmed and stats['shown'] >= 30:
                 confirmed = True
@@ -282,6 +354,7 @@ def session(args, ffmpeg, capture, encoder, fps):
                         % (stats['sent'] / max(now - t0, 1e-6), stats['bytes'] * 8 / dt / 1e6, stats['keys'],
                            stats['shown'], stats['dropped'], stats['decode_us']))
                 args.on_stats(line)
+                args.on_stats(stats['lat'].status_line())
                 stats['bytes'] = 0
                 last = now
     except OSError as e:
@@ -297,6 +370,7 @@ def session(args, ffmpeg, capture, encoder, fps):
             except OSError:
                 pass
         stop.set()
+        stats['lat'].close()
         try:
             sock.close()
         except OSError:
@@ -311,6 +385,8 @@ def session(args, ffmpeg, capture, encoder, fps):
 def run(args, log=print):
     """Keep the picture in the goggles: pick a working pipeline, restart it when capture stops."""
     ffmpeg = find_ffmpeg(args.ffmpeg)
+    if getattr(args, 'latency_test', 0):
+        LatencyFlasher(args.latency_test, args.fps or 100, log=log).start()
     log('Choosing how to grab and encode the screen on this PC...')
     pipelines = working_pipelines(ffmpeg, args.source, args.display, args.encoder, args.capture, log=log)
     total = dict(sent=0, shown=0, sessions=0)
@@ -381,6 +457,11 @@ def parse_args(argv=None):
                    help='force one screen grabber')
     p.add_argument('--blind-seconds', type=float, default=10.0,
                    help='give up on an encoder when the goggles show nothing for this long')
+    p.add_argument('--latency-log', metavar='CSV',
+                   help='write one line per displayed frame with its stage latencies (microseconds)')
+    p.add_argument('--latency-test', type=int, default=0, metavar='N',
+                   help='flash the whole screen white/black every N frames, for filming the monitor and '
+                        'the goggles with a high-speed camera (glass-to-glass latency)')
     p.add_argument('--ffmpeg')
     p.add_argument('--quiet', action='store_true')
     args = p.parse_args(argv)

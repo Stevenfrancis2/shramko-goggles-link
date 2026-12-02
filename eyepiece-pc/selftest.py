@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -31,7 +32,7 @@ class FakeReceiver(threading.Thread):
         self.srv.listen(1)
         self.port = self.srv.getsockname()[1]
         self.out_path = out_path
-        self.result = dict(first_type=None, stream=None, video=0, keys=0, key_mismatch=0, bytes=0)
+        self.result = dict(first_type=None, stream=None, video=0, keys=0, key_mismatch=0, bytes=0, pings=0)
 
     def run(self):
         conn, _ = self.srv.accept()
@@ -53,6 +54,10 @@ class FakeReceiver(threading.Thread):
                     if mtype == ep.EP_STREAM:
                         w, h, codec, fps, _ = ep._STREAM.unpack(payload)
                         self.result['stream'] = dict(w=w, h=h, codec=codec, fps=fps)
+                    elif mtype == ep.EP_PING:
+                        self.result['pings'] += 1
+                        pong = payload[:8] + ep.struct.pack('<Q', time.monotonic_ns() // 1000)
+                        conn.sendall(ep.header(ep.EP_PONG, len(pong)) + pong)
                     elif mtype == ep.EP_VIDEO:
                         au = payload[ep._VIDEO.size:]
                         key = bool(flags & ep.EP_FLAG_KEY)
@@ -61,8 +66,10 @@ class FakeReceiver(threading.Thread):
                         self.result['key_mismatch'] += key != is_idr(au)
                         self.result['bytes'] += len(au)
                         out.write(au)
-                        # acknowledge display like the bridge (ep_frame_t)
-                        fr = ep._FRAME.pack(0, 0, 0, 3000, 0, 0, 0)
+                        # acknowledge display like the bridge (ep_frame_t, pts echoed)
+                        pts = ep._VIDEO.unpack_from(payload)[0]
+                        t = time.monotonic_ns() // 1000
+                        fr = ep._FRAME.pack(pts, t, t + 3000, 3000, 0, 0, 0)
                         try:
                             conn.sendall(ep.header(ep.EP_FRAME, len(fr)) + fr)
                         except OSError:
@@ -87,6 +94,16 @@ def probe(ffmpeg, path):
     return dict(decode_returncode=r.returncode, decode_errors=r.stderr.strip()[-500:])
 
 
+def _latency_rows(path):
+    """Frames in the latency CSV that have a send->shown total (needs a pong)."""
+    try:
+        lines = Path(path).read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return 0
+    i = lines[0].split(',').index('total_us')
+    return sum(1 for ln in lines[1:] if ln.split(',')[i])
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--source', default='test', choices=('test', 'desktop'))
@@ -97,13 +114,14 @@ def main():
     a = p.parse_args()
     out = HERE.parent / 'work' / 'selftest.h264'
     out.parent.mkdir(parents=True, exist_ok=True)
+    lat_csv = out.with_name('selftest-latency.csv')
     rx = FakeReceiver(out)
     rx.start()
     stats = eyepiece_pc.run(argparse.Namespace(
         host='127.0.0.1', port=rx.port, source=a.source, display=0, fps=a.fps, mbit=40,
         keyframe_seconds=1, frames=a.frames, headtrack=False, opentrack_port=0,
         ffmpeg=None, quiet=True, encoder=a.encoder, capture=a.capture,
-        blind_seconds=10.0, on_stats=lambda *_: None, on_goggles_log=None,
+        blind_seconds=10.0, on_stats=lambda *_: None, on_goggles_log=None, latency_log=str(lat_csv),
         on_picture=lambda *_: None))
     rx.join(timeout=10)
     r = rx.result
@@ -116,6 +134,7 @@ def main():
         'keyframe flag == IDR': r['key_mismatch'] == 0,
         'decodes as 1920x1080': pr.get('width') == 1920 and pr.get('height') == 1080,
         'no B-frames': str(pr.get('has_b_frames', '0')) == '0',
+        'latency telemetry (pings + per-frame rows)': r['pings'] >= 1 and _latency_rows(lat_csv) >= a.frames * 0.9,
     }
     print(json.dumps(dict(receiver=r, probe=pr), indent=1))
     for k, v in checks.items():
