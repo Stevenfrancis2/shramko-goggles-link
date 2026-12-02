@@ -1,0 +1,83 @@
+# Latency
+
+Work on the `low-latency` branch: the goal is the lowest glass-to-glass latency with a steady
+frame rate for racing simulators. Every change gets a row here, measured the same way.
+
+## How it is measured
+
+**Telemetry (every frame, automatic).** The sender sends `EP_PING` every 500 ms. The goggles
+answer with `EP_PONG`, and the PC↔goggles clock offset is taken from the ping with the
+smallest round trip (`eyepiece-pc/latency.py`). The goggles already report every displayed frame
+with `EP_FRAME` (pts echoed, `t_recv`, `t_shown`, `queue_depth`, `dropped`). Each frame is then
+split into:
+
+| Stage | From → to | Clock |
+|---|---|---|
+| out>send | ffmpeg wrote the first byte of the access unit → sent on the socket. This includes the raw Annex-B splitter holding frame N until frame N+1's AUD arrives. | PC |
+| net | sent → fully received by the bridge on the goggles (socket, `adb forward`, USB) | PC → goggles (offset) |
+| recv>shown | received → decoded by the VC8000D and handed to the display | goggles |
+| total | sum of the three | |
+
+Not in `total`: the time inside ffmpeg (capture, scale, encode) before it writes the frame, and
+the display's latch and scanout after `t_shown`. The camera test covers both.
+
+**Camera (glass to glass).** `--latency-test N` puts a borderless, always-on-top window over the
+screen that turns white and black every N frames. Film the monitor and the goggles' lens
+side by side with a 240 fps phone camera. The latency is the number of camera frames between a
+flip on the monitor and the same flip in the goggles, times 4.17 ms.
+
+**Running it.**
+
+```
+python shramko_goggles_link.py --once --frames=12000 --latency-log=work/run.csv
+python scripts/latency_report.py work/run.csv          # full table
+python scripts/latency_report.py work/run.csv --md     # one row for the table below
+```
+
+The status line shows the same p50/p95/p99 values every 3 s, and the launcher's log keeps them.
+`latency_report.py` skips the first 5 s (encoder warm-up).
+
+"Frame gap" is the interval on the PC clock between consecutive frames that the goggles displayed.
+A steady 100 fps is 10.0 ms with a small p99.
+
+## Test setup
+
+- PC: Windows 11 Pro (build 26300), RTX 5070 Ti (driver 610.88), monitor **3840x2160 @ 239 Hz**,
+  ffmpeg 7.1.1 (gyan.dev essentials).
+- Goggles: DJI Goggles 3, firmware 01.00.1400. Receiver from `goggles-mods/dist` (natartos PR #5
+  @ f51ba1d), started by `deploy_goggles3.py` with default flags.
+- Pipeline: `ddagrab` + `h264_nvenc`, 100 fps, 40 Mbit/s, IDR every 1 s, raw `-f h264` and the
+  `AccessUnitSplitter`.
+- Content: Windows desktop (mostly static), 115 s per run.
+
+## Results
+
+All values in ms as p50 / p95 / p99. Drops = frames the bridge dropped during the measured
+window. Gaps >15 ms = frames that came more than 1.5 frame periods after the previous one.
+
+| # | Change | out>send | net | recv>shown | total | shown fps | drops | gaps >15 ms | max queue | frame gap p50 / p99 | glass-to-glass (camera) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | Baseline (v1.2.0 pipeline), desktop, 2026-12-02 | 5.0 / 31.6 / 37.0 | 4.4 / 8.1 / 10.4 | 3.3 / 6.2 / 8.8 | 15.0 / 39.2 / 46.1 | 99.1 | 92 | 3154 of 11386 | 14 | 5.1 / 37.2 | not filmed yet |
+
+Other baseline values: clock-sync ping RTT 2.2 ms. Mean access unit 50 kB, IDR 77 kB.
+Worst single frame: total 747 ms, net 739 ms (one transport stall). Bridge drop counter
+over the whole session: 291.
+
+## What the baseline shows
+
+1. **Frames leave ffmpeg in bursts, not every 10 ms.** That is the stutter. The gaps between
+   frames jump around, for example 1.6, 23.6, 34.3, 1.7, 16.7, 4.4 ms. More than a quarter of all
+   frames came more than 15 ms after the previous one, even though the average is 100 fps. On a
+   4K 239 Hz monitor, every frame is pulled to the CPU at 3840x2160 (`hwdownload`, about
+   33 MB/frame, 3.3 GB/s) and scaled to 1080p with bicubic on the CPU. ffmpeg's `-r 100 -fps_mode
+   cfr` then fills the holes with duplicates, in bursts. **Step 1.2 (keep capture and scaling on
+   the GPU) and step 1.4 (frame pacing) target this first.**
+2. **The splitter delay is real and follows the next gap.** out>send for frame N equals the gap
+   to frame N+1, because frame N is released only when N+1's AUD arrives. Its p95 is 31.6 ms
+   today. The FLV demuxer (step 1.1) removes it.
+3. **Transport is small but has a tail.** The p50 is 4.4 ms and the p99 is 10.4 ms, with one stall
+   of 0.74 s. Look at this again after the bursts are gone, because bursts of 50 kB frames queue
+   behind each other in adb.
+4. **The goggles side is fast.** recv>shown p50 is 3.3 ms and the decode queue's p99 is 1. The
+   one spike to 14 queued frames happened at the burst/IDR flush. The display returned every frame
+   (`reclaimed (display drops) 0`).

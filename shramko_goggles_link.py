@@ -592,14 +592,15 @@ def main():
     adb = deploy.Adb(deploy.find_adb())
     stream_args = ['--source', 'desktop', '--keyframe-seconds', '1', '--headtrack', '--quiet']
     stream_args += [a for a in argv if a.startswith('--encoder') or a.startswith('--capture')
-                    or a.startswith('--fps') or a.startswith('--frames')]
+                    or a.startswith('--fps') or a.startswith('--frames') or a.startswith('--mbit')
+                    or a.startswith('--latency-')]
     args = eyepiece_pc.parse_args(stream_args)
     state = {'n': 0}
 
     def on_stats(line):
         state['n'] += 1
         console_status(line)
-        if state['n'] % 10 == 1:
+        if state['n'] % 10 == 1 or line.startswith('latency'):
             log_only(line)
 
     def on_picture(capture, encoder, fps, stats):
