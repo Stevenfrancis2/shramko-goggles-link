@@ -4,23 +4,33 @@ Part of Shramko Goggles Link (AGPL-3.0-or-later).
 """
 
 
-def racing_display():
-    """(index, Windows device name) of the first 1920x1080 monitor (the goggles' size), else (0, None)."""
+def monitors():
+    """[(index, Windows device name, (width, height))] in Desktop Duplication order (main first)."""
     import ddacap
+    found = []
     for i in range(8):
         try:
             c = ddacap.DDACapture(i)
         except OSError:
             break
-        size, name = (c.width, c.height), c.name
+        found.append((i, c.name, (c.width, c.height)))
         c.close()
-        if size == (1920, 1080):
-            return i, name
-    return 0, None
+    return found
+
+
+def racing_display():
+    """(index, Windows device name, size) of the monitor to stream: a 1920x1080 one (the
+    goggles' size, nothing to scale) if there is one, else the main monitor (any size: it is
+    scaled to 1080p on the graphics card). (0, None, None) when none is found."""
+    mons = monitors()
+    for m in mons:
+        if m[2] == (1920, 1080):
+            return m
+    return mons[0] if mons else (0, None, None)
 
 
 def max_refresh(device):
-    """Put the monitor on its highest refresh rate at 1920x1080. Desktop Duplication only hands
+    """Put the monitor on its highest refresh rate at its current size. Desktop Duplication only hands
     over a game frame at the monitor's next refresh: 165 Hz waits at most 6 ms, 100 Hz up to 10
     (measured: total p95 20.5 -> 12.9 ms, docs/LATENCY.md finding 21). Returns (before, after)."""
     import ctypes

@@ -25,7 +25,7 @@ import sys
 import time
 from pathlib import Path
 
-__version__ = '1.3.2'
+__version__ = '1.4.0'
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / 'orchestrator'))
@@ -608,15 +608,17 @@ def main():
             log_only('sim frame cap failed: %s' % e)
     adb = deploy.Adb(deploy.find_adb())
     if os.name == 'nt' and not any(a.startswith('--display') for a in argv):
-        # race on the 1920x1080 monitor (the goggles' size), at its fastest refresh rate
+        # race on a 1920x1080 monitor (the goggles' size) if there is one, else the main monitor
+        # (scaled to 1080p on the graphics card), at its fastest refresh rate
         try:
             import racing
-            d, name = racing.racing_display()
+            d, name, size = racing.racing_display()
             if name:
                 before, after = racing.max_refresh(name)
                 argv = list(argv) + ['--display=%d' % d]
-                say('Racing monitor: screen %d (1920x1080), %d Hz%s' % (
-                    d, after, '' if before == after else ' (was %d)' % before))
+                say('Racing monitor: screen %d (%dx%d%s), %d Hz%s' % (
+                    d, size[0], size[1], '' if size == (1920, 1080) else ', scaled to 1080p',
+                    after, '' if before == after else ' (was %d)' % before))
         except Exception as e:  # noqa: BLE001
             log_only('racing monitor check failed: %s' % e)
     stream_args = ['--source', 'desktop', '--keyframe-seconds', '1', '--headtrack', '--quiet']

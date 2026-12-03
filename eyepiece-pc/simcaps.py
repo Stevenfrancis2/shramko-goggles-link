@@ -5,10 +5,18 @@ grabbed unevenly (some steps 6 ms, some 12 ms), which judders in the goggles; ca
 100 fps every step is 10 ms. On a 240 Hz monitor, though, a 100 fps cap judders the other way.
 So the cap is set when the goggles app starts and the pilot's own value is put back when it
 closes (normal exit, Ctrl+C, closing the window). If the app died anyway, the next start puts the
-old value back first. The sim reads its settings at launch: start (or restart) the sim after the
+old value back first. A sim reads its settings at launch: start (or restart) it after the
 goggles app.
 
-Known sims: Uncrashed (Unreal, GameUserSettings.ini FrameRateLimit).
+Every game on an NVIDIA graphics card: the driver's global "Max Frame Rate" (nvcap.py), so any
+sim (Velocidrone, Liftoff, TRYP, The Zone, Uncrashed, DCL, ...) is covered with no list. A game
+with its own NVIDIA profile limit keeps that.
+On top of that (and for AMD/Intel cards) the sims' own settings files, which cap inside the game:
+  Unreal (GameUserSettings.ini FrameRateLimit): Uncrashed, TRYP FPV, DCL - The Game,
+    FPV Kamikaze Drone
+  Godot (settings.cfg fps_limit): The Zone
+  Liftoff (Config/System.xml LimitFramerate): only switches Liftoff's own limiter on; its slider
+    must be set to 100 once in the game.
 Part of Shramko Goggles Link (AGPL-3.0-or-later).
 """
 import json
@@ -19,17 +27,52 @@ from pathlib import Path
 GOGGLES_FPS = 100
 
 
+class _Rule:
+    """How one settings key is read and written. `pattern` has one group: the value."""
+
+    def __init__(self, pattern, capped, is_capped):
+        self.pattern, self.capped, self.is_capped = pattern, capped, is_capped
+
+
+def _num_is(v):
+    try:
+        return abs(float(v) - GOGGLES_FPS) < 0.01
+    except ValueError:
+        return False
+
+
+RULES = {
+    'FrameRateLimit': _Rule(r'^FrameRateLimit=(.*)$', '%d.000000' % GOGGLES_FPS, _num_is),
+    'fps_limit': _Rule(r'^fps_limit=(.*)$', '"%d"' % GOGGLES_FPS, lambda v: _num_is(v.strip('"'))),
+    'LimitFramerate': _Rule(r'<LimitFramerate>(.*?)</LimitFramerate>', 'True', lambda v: v == 'True'),
+}
+
+
 def _local():
     return Path(os.environ.get('LOCALAPPDATA', str(Path.home())))
 
 
+def _roaming():
+    return Path(os.environ.get('APPDATA', str(Path.home())))
+
+
 def sims():
-    """[(name, ini path, process name, key)] for every known sim installed on this PC."""
+    """[(name, settings path, process name, key)] for every known sim installed on this PC."""
     found = []
-    for folder in ('WindowsNoEditor', 'Windows'):
-        p = _local() / 'Uncrashed' / 'Saved' / 'Config' / folder / 'GameUserSettings.ini'
-        if p.exists():
-            found.append(('Uncrashed', p, 'Uncrashed', 'FrameRateLimit'))
+    unreal = (('Uncrashed', 'Uncrashed', 'Uncrashed'), ('TRYP FPV', 'TrypFPV', 'TrypFPV'),
+              ('DCL - The Game', 'DCGame', 'DCGame'),
+              ('FPV Kamikaze Drone', 'FPVKamikazeDrone', 'FPVKamikazeDrone'))
+    for name, folder, process in unreal:
+        for sub in ('WindowsNoEditor', 'Windows'):
+            p = _local() / folder / 'Saved' / 'Config' / sub / 'GameUserSettings.ini'
+            if p.exists():
+                found.append((name, p, process, 'FrameRateLimit'))
+    p = _roaming() / 'Godot' / 'app_userdata' / 'The Zone' / 'settings.cfg'
+    if p.exists():
+        found.append(('The Zone', p, 'thezone', 'fps_limit'))
+    p = _local().parent / 'LocalLow' / 'LuGus Studios' / 'Liftoff' / 'Config' / 'System.xml'
+    if p.exists():
+        found.append(('Liftoff', p, 'Liftoff', 'LimitFramerate'))
     return found
 
 
@@ -38,16 +81,18 @@ def _state_file():
 
 
 def _get(text, key):
-    m = re.search(r'^%s=(.*)$' % re.escape(key), text, re.M)
+    m = re.search(RULES[key].pattern, text, re.M)
     return m.group(1).strip() if m else None
 
 
 def _set(path, key, value):
-    text = Path(path).read_text(encoding='utf-8', errors='replace')
-    if _get(text, key) is None:
+    raw = Path(path).read_bytes()
+    text = raw.decode('utf-8', errors='replace')
+    m = re.search(RULES[key].pattern, text, re.M)
+    if not m:
         return False
-    new = re.sub(r'^%s=.*$' % re.escape(key), '%s=%s' % (key, value), text, count=1, flags=re.M)
-    Path(path).write_text(new, encoding='utf-8')
+    new = text[:m.start(1)] + value + text[m.end(1):]
+    Path(path).write_bytes(new.encode('utf-8'))
     return True
 
 
@@ -72,8 +117,17 @@ def restore(log=print):
     except ValueError:
         saved = {}
     for path, (name, key, value) in saved.items():
+        if key == 'nvidia':
+            try:
+                import nvcap
+                nvcap.set_limit(value)
+                log('%s: frame limit back to your setting (%s).' % (name, 'driver default' if value is None
+                                                                     else value or 'off'))
+            except Exception as e:  # noqa: BLE001
+                log('%s: could not put the frame limit back (%s)' % (name, e))
+            continue
         try:
-            if Path(path).exists() and _set(path, key, value):
+            if key in RULES and Path(path).exists() and _set(path, key, value):
                 log('%s: frame limit back to your setting (%s).' % (name, value))
         except OSError as e:
             log('%s: could not put the frame limit back (%s)' % (name, e))
@@ -87,23 +141,37 @@ def apply(log=print):
     """Cap every known sim at the goggles' rate until restore(). Returns the sims changed."""
     restore(log=lambda *_: None)
     saved, changed = {}, []
+    try:
+        import nvcap
+        old = nvcap.get_limit()
+        if old != GOGGLES_FPS:
+            nvcap.set_limit(GOGGLES_FPS)
+            saved['nvidia:global'] = ('NVIDIA (all games)', 'nvidia', old)
+            changed.append('NVIDIA (all games)')
+            log('All games (NVIDIA Max Frame Rate): %d fps while this app runs (yours: %s). '
+                'Start or restart the sim after this app.'
+                % (GOGGLES_FPS, 'driver default' if old is None else old or 'off'))
+    except Exception as e:  # noqa: BLE001
+        log('NVIDIA frame limit not available (%s); set your sim to 100 fps.' % e)
     for name, path, process, key in sims():
+        rule = RULES[key]
         try:
-            text = path.read_text(encoding='utf-8', errors='replace')
+            old = _get(path.read_text(encoding='utf-8', errors='replace'), key)
         except OSError:
             continue
-        old = _get(text, key)
-        if old is None:
+        if old is None or rule.is_capped(old):
             continue
         try:
-            if abs(float(old) - GOGGLES_FPS) < 0.01:
-                continue
-        except ValueError:
-            pass
-        if _set(path, key, '%d.000000' % GOGGLES_FPS):
+            ok = _set(path, key, rule.capped)
+        except OSError as e:
+            log('%s: could not set the frame limit (%s)' % (name, e))
+            continue
+        if ok:
             saved[str(path)] = (name, key, old)
             changed.append(name)
             note = (' Restart %s so it takes effect.' % name) if running(process) else ''
+            if key == 'LimitFramerate':
+                note += ' (Liftoff: set its frame limit slider to 100 once in the game.)'
             log('%s: frame limit %d fps for the goggles while this app runs (yours: %s).%s'
                 % (name, GOGGLES_FPS, old, note))
     if saved:

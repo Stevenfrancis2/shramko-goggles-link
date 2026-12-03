@@ -99,19 +99,25 @@ Shramko Goggles Link is the companion to **ShramkoGSFPV**, our free, open-source
 - Simulator on GitHub: <https://github.com/AndriiShramko/ShramkoGSFPV>
 - Try the simulator: <https://gsfpv.flyreelstudio.eu>
 
-## Lowest latency for racing (Velocidrone, Liftoff, Tryp)
+## Lowest latency for racing (any sim, any monitor)
 
-Start with `--low-latency` (from source: `python shramko_goggles_link.py --low-latency`). Measured
-on an RTX 5070 Ti, it roughly halves the delay and removes most of the stutter
-(see [docs/LATENCY.md](docs/LATENCY.md)). For the best result:
+Measured on an RTX 5070 Ti (see [docs/LATENCY.md](docs/LATENCY.md)): monitor picture to the
+goggles' decoder about 9-11 ms. What the app does by itself:
 
-1. **Run the sim on a monitor set to 100 Hz**, the goggles' own rate. A 1920x1080 monitor at
-   100 Hz is ideal: nothing is scaled and the screen goes straight into the NVIDIA encoder. Pick
-   it with `--display N` (0 = first monitor, 1 = second). On a 240 Hz or 4K monitor it still works,
-   but frames are evened out to 100 fps, with a little more stutter.
-2. **In the sim:** 1920x1080, borderless/windowed fullscreen, frame cap 100 fps, V-Sync off.
-3. Run the sim on the same NVIDIA card that does the encoding.
-4. Turn off overlays that hook screen capture (Xbox Game Bar, recording overlays).
+- **Any monitor.** A 1920x1080 monitor is used if there is one (nothing to scale), else the main
+  monitor: 4K, 1440p, ultrawide, 16:10 are scaled to 1080p on the graphics card (+1.3 ms, aspect
+  kept, black bars when needed). It is put on its highest refresh rate (165/240 Hz: the game's
+  picture is picked up sooner). Choose another one with `--display N`.
+- **Any sim, 100 fps while the app runs.** The goggles show 100 pictures a second; a sim running
+  faster judders in them. On an NVIDIA card the driver's "Max Frame Rate" is set to 100 for every
+  game while the app runs (Velocidrone, Liftoff, TRYP, The Zone, Uncrashed, DCL, ...), and known
+  sims' own settings files too (Uncrashed, TRYP, DCL, The Zone, Liftoff). **Your own values come
+  back when the app closes** (or at its next start if the PC crashed), so flying on the monitor
+  stays uncapped. Start (or restart) the sim after the app. `--no-sim-cap` turns this off.
+- **The goggles' screen follows the PC** (display sync): no repeated/skipped frames from drift.
+
+In the sim: borderless/windowed fullscreen, V-Sync off. Run it on the NVIDIA card that encodes.
+Turn off overlays that hook screen capture (Xbox Game Bar, recording overlays).
 
 ## For developers and AI agents
 

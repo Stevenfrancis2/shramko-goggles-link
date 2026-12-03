@@ -10,6 +10,11 @@ picture is on the monitor, it is copied out once, and the caller encodes it righ
         if got:
             bgra, present_qpc_s = got          # numpy (H, W, 4) view, valid until the next grab()
 
+DDACapture(i, fit=(1920, 1080)): a monitor of any other size (4K, 1440p, ultrawide) is scaled on
+the GPU (D3D11 video processor, aspect kept, black bars if needed) before it is copied out, so
+the picture handed out is always fit-sized. width/height are then the fitted size; src_width /
+src_height the monitor's.
+
 Part of Shramko Goggles Link (AGPL-3.0-or-later).
 """
 import ctypes
@@ -37,6 +42,8 @@ class GUID(ctypes.Structure):
 IID_IDXGIFactory1 = GUID.of('770aae78-f26f-4dba-a829-253c83d1b387')
 IID_IDXGIOutput1 = GUID.of('00cddea8-939b-4b83-a340-a685226666cc')
 IID_ID3D11Texture2D = GUID.of('6f15aaf2-d208-4e89-9ab4-489535d34f9c')
+IID_ID3D11VideoDevice = GUID.of('10ec4d5b-975a-4689-b9e4-d0aac30fe333')
+IID_ID3D11VideoContext = GUID.of('61f21c45-3c0e-4a74-9cea-67100d9ad5e4')
 
 
 class DXGI_OUTPUT_DESC(ctypes.Structure):
@@ -85,9 +92,75 @@ def _release(p):
         p.value = None
 
 
+class _VPStream(ctypes.Structure):          # D3D11_VIDEO_PROCESSOR_STREAM
+    _fields_ = [('Enable', W.BOOL), ('OutputIndex', ctypes.c_uint), ('InputFrameOrField', ctypes.c_uint),
+                ('PastFrames', ctypes.c_uint), ('FutureFrames', ctypes.c_uint),
+                ('ppPastSurfaces', ctypes.c_void_p), ('pInputSurface', ctypes.c_void_p),
+                ('ppFutureSurfaces', ctypes.c_void_p), ('ppPastSurfacesRight', ctypes.c_void_p),
+                ('pInputSurfaceRight', ctypes.c_void_p), ('ppFutureSurfacesRight', ctypes.c_void_p)]
+
+
+def fit_rect(sw, sh, ow, oh):
+    """Where a sw x sh picture lands inside ow x oh, aspect kept, centred: (l, t, r, b)."""
+    if sw * oh >= sh * ow:                  # wider than the output: bars top and bottom
+        h = (ow * sh // sw) & ~1
+        t = ((oh - h) // 2) & ~1
+        return 0, t, ow, t + h
+    w = (oh * sw // sh) & ~1
+    l = ((ow - w) // 2) & ~1
+    return l, 0, l + w, oh
+
+
+class _Scaler:
+    """GPU scale of the duplicated monitor picture into an ow x oh BGRA texture."""
+
+    def __init__(self, device, ctx, sw, sh, ow, oh):
+        self.ctx = ctx
+        self.vdev, self.vctx = ctypes.c_void_p(), ctypes.c_void_p()
+        _hr(_call(device, 0, HRESULT, ctypes.byref(IID_ID3D11VideoDevice), ctypes.byref(self.vdev)),
+            'ID3D11VideoDevice')
+        _hr(_call(ctx, 0, HRESULT, ctypes.byref(IID_ID3D11VideoContext), ctypes.byref(self.vctx)),
+            'ID3D11VideoContext')
+        # D3D11_VIDEO_PROCESSOR_CONTENT_DESC: progressive, in rate, in size, out rate, out size, usage
+        cd = (ctypes.c_uint * 11)(0, 100, 1, sw, sh, 100, 1, ow, oh, 0, 0)
+        self.enum, self.vp = ctypes.c_void_p(), ctypes.c_void_p()
+        _hr(_call(self.vdev, 10, HRESULT, ctypes.byref(cd), ctypes.byref(self.enum)),
+            'CreateVideoProcessorEnumerator')
+        _hr(_call(self.vdev, 4, HRESULT, self.enum, 0, ctypes.byref(self.vp)), 'CreateVideoProcessor')
+        # own copy of the monitor picture (duplication textures can't always take a view)
+        self.src, self.dst = ctypes.c_void_p(), ctypes.c_void_p()
+        td = D3D11_TEXTURE2D_DESC(sw, sh, 1, 1, 87, 1, 0, 0, 0x28, 0, 0)      # RT | SRV
+        _hr(_call(device, 5, HRESULT, ctypes.byref(td), None, ctypes.byref(self.src)), 'CreateTexture2D src')
+        td = D3D11_TEXTURE2D_DESC(ow, oh, 1, 1, 87, 1, 0, 0, 0x20, 0, 0)      # RT
+        _hr(_call(device, 5, HRESULT, ctypes.byref(td), None, ctypes.byref(self.dst)), 'CreateTexture2D dst')
+        self.iview, self.oview = ctypes.c_void_p(), ctypes.c_void_p()
+        ivd = (ctypes.c_uint * 4)(0, 1, 0, 0)          # FourCC 0, TEXTURE2D, mip 0, slice 0
+        _hr(_call(self.vdev, 8, HRESULT, self.src, self.enum, ctypes.byref(ivd), ctypes.byref(self.iview)),
+            'CreateVideoProcessorInputView')
+        ovd = (ctypes.c_uint * 4)(1, 0, 0, 0)          # TEXTURE2D, mip 0
+        _hr(_call(self.vdev, 9, HRESULT, self.dst, self.enum, ctypes.byref(ovd), ctypes.byref(self.oview)),
+            'CreateVideoProcessorOutputView')
+        _call(self.vctx, 37, None, self.vp, 0, 0)        # SetStreamAutoProcessingMode off
+        self.dest = W.RECT(*fit_rect(sw, sh, ow, oh))
+        _call(self.vctx, 31, None, self.vp, 0, 1, ctypes.byref(self.dest))      # SetStreamDestRect
+        self.stream = _VPStream(Enable=1, pInputSurface=self.iview.value)
+
+    def run(self, tex):
+        """Scale the monitor texture `tex` into self.dst."""
+        _call(self.ctx, 47, None, self.src, tex)                                # CopyResource
+        _hr(_call(self.vctx, 53, HRESULT, self.vp, self.oview, 0, 1, ctypes.byref(self.stream)),
+            'VideoProcessorBlt')
+
+    def close(self):
+        for p in (self.oview, self.iview, self.dst, self.src, self.vp, self.enum, self.vctx, self.vdev):
+            _release(p)
+
+
 class DDACapture:
-    def __init__(self, output_idx=0):
+    def __init__(self, output_idx=0, fit=None):
         self.output_idx = output_idx
+        self.fit = fit
+        self.scaler = None
         self.dupl = ctypes.c_void_p()
         self.staging = ctypes.c_void_p()
         self._held = False
@@ -127,17 +200,22 @@ class DDACapture:
         _call(out, 7, HRESULT, ctypes.byref(desc))
         self.name = desc.DeviceName
         self.left, self.top = desc.Desktop.left, desc.Desktop.top
-        self.width = desc.Desktop.right - desc.Desktop.left
-        self.height = desc.Desktop.bottom - desc.Desktop.top
+        self.width = self.src_width = desc.Desktop.right - desc.Desktop.left
+        self.height = self.src_height = desc.Desktop.bottom - desc.Desktop.top
+        scale = bool(self.fit) and tuple(self.fit) != (self.width, self.height)
         self.device, self.ctx = ctypes.c_void_p(), ctypes.c_void_p()
         level = ctypes.c_uint()
-        _hr(d3d11.D3D11CreateDevice(ad, 0, None, 0, None, 0, 7, ctypes.byref(self.device),
+        flags = 0x800 if scale else 0                   # D3D11_CREATE_DEVICE_VIDEO_SUPPORT
+        _hr(d3d11.D3D11CreateDevice(ad, 0, None, flags, None, 0, 7, ctypes.byref(self.device),
                                     ctypes.byref(level), ctypes.byref(self.ctx)), 'D3D11CreateDevice')
         out1 = ctypes.c_void_p()
         _hr(_call(out, 0, HRESULT, ctypes.byref(IID_IDXGIOutput1), ctypes.byref(out1)), 'IDXGIOutput1')
         _hr(_call(out1, 22, HRESULT, self.device, ctypes.byref(self.dupl)), 'DuplicateOutput')
         for p in (out1, out, ad):
             _release(p)
+        if scale:
+            self.scaler = _Scaler(self.device, self.ctx, self.width, self.height, *self.fit)
+            self.width, self.height = self.fit
         td = D3D11_TEXTURE2D_DESC(self.width, self.height, 1, 1, 87, 1, 0, 3, 0, 0x20000, 0)
         _hr(_call(self.device, 5, HRESULT, ctypes.byref(td), None, ctypes.byref(self.staging)),
             'CreateTexture2D')
@@ -150,6 +228,9 @@ class DDACapture:
         if self._held:
             _call(self.dupl, 14, HRESULT)
             self._held = False
+        if self.scaler:
+            self.scaler.close()
+            self.scaler = None
         for p in (self.staging, self.dupl, self.ctx, self.device):
             _release(p)
 
@@ -184,8 +265,14 @@ class DDACapture:
         tex = ctypes.c_void_p()
         _hr(_call(res, 0, HRESULT, ctypes.byref(IID_ID3D11Texture2D), ctypes.byref(tex)), 'Texture2D')
         _release(res)
-        _call(self.ctx, 47, None, self.staging, tex)                        # CopyResource
-        _release(tex)
+        try:
+            if self.scaler:
+                self.scaler.run(tex)
+                _call(self.ctx, 47, None, self.staging, self.scaler.dst)        # CopyResource
+            else:
+                _call(self.ctx, 47, None, self.staging, tex)                    # CopyResource
+        finally:
+            _release(tex)
         m = D3D11_MAPPED_SUBRESOURCE()
         _hr(_call(self.ctx, 14, HRESULT, self.staging, 0, 1, 0, ctypes.byref(m)), 'Map')
         try:

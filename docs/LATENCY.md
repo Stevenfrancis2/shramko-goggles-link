@@ -274,6 +274,15 @@ over the whole session: 291.
       20 ms intervals remain in about a quarter of the 3 s windows: the Python test source's own
       jitter on the PC, not drift. End to end: total p50/p95/p99 9.1/11.4/12.0 ms.
     `EYEPIECE_GENLOCK=0` on the bridge turns it off.
+27. **Any monitor on the direct path: GPU scale.** Desktop Duplication -> own copy -> D3D11 video
+    processor (`VideoProcessorBlt`, vtable 53) -> 1920x1080 BGRA -> staging. 4K (3840x2160) monitor,
+    4 s: present -> picture ready p50/p95/p99 1.26/3.76/4.06 ms scaled, against 2.86/7.94/8.71 ms
+    copying the full 4K picture out; present -> encoded HEVC 80 frame 5.1/5.7/6.8 ms, the same as
+    a 1080p monitor. Aspect kept (ultrawide/16:10 get bars).
+28. **One frame cap for every sim: the NVIDIA driver.** Global profile setting 0x10835002 (Frame
+    Rate Limiter V3, the Control Panel's "Max Frame Rate") through nvapi DRS, set to 100 while the
+    app runs and put back on exit. TRYP FPV with its own limit at 0: about 1350 screen updates/s
+    without, about 107/s with it (the rest of the desktop adds a few). Read by the game at launch.
 
 ## `--low-latency` (what it picks)
 

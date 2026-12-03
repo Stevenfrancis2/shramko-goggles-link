@@ -20,11 +20,12 @@ from racing import racing_display, max_refresh  # noqa: E402
 
 
 if __name__ == '__main__':
-    d, name = racing_display()
+    d, name, size = racing_display()
     if name:
         before, after = max_refresh(name)
-        print('Racing monitor: screen %d (1920x1080), %d Hz%s' % (
-            d, after, '' if before == after else ' (was %d; highest rate = shortest wait)' % before))
+        print('Racing monitor: screen %d (%dx%d), %d Hz%s' % (
+            d, size[0], size[1], after,
+            '' if before == after else ' (was %d; highest rate = shortest wait)' % before))
     sys.argv = [str(ROOT / 'shramko_goggles_link.py'), '--display=%d' % d] + sys.argv[1:]
     sys.path.insert(0, str(ROOT))
     import runpy
