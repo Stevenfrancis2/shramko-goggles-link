@@ -25,7 +25,7 @@ import sys
 import time
 from pathlib import Path
 
-__version__ = '1.4.1'
+__version__ = '1.5.0'
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / 'orchestrator'))
@@ -615,6 +615,12 @@ def main():
             d, name, size = racing.racing_display()
             if name:
                 before, after = racing.max_refresh(name)
+                if before != after:
+                    try:
+                        import simcaps
+                        simcaps.also_on_exit(lambda n=name: racing.restore_refresh(n))
+                    except Exception:  # noqa: BLE001
+                        pass
                 argv = list(argv) + ['--display=%d' % d]
                 say('Racing monitor: screen %d (%dx%d%s), %d Hz%s' % (
                     d, size[0], size[1], '' if size == (1920, 1080) else ', scaled to 1080p',

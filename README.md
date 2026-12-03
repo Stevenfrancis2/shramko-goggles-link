@@ -105,9 +105,10 @@ Measured on an RTX 5070 Ti (see [docs/LATENCY.md](docs/LATENCY.md)): monitor pic
 goggles' decoder about 9-11 ms. What the app does by itself:
 
 - **Any monitor.** A 1920x1080 monitor is used if there is one (nothing to scale), else the main
-  monitor: 4K, 1440p, ultrawide, 16:10 are scaled to 1080p on the graphics card (+1.3 ms, aspect
-  kept, black bars when needed). It is put on its highest refresh rate (165/240 Hz: the game's
-  picture is picked up sooner). Choose another one with `--display N`.
+  monitor: 4K, 1440p, ultrawide, 16:10 are scaled to 1080p on the graphics card with a Lanczos
+  filter (sharp, no shimmering edges; 0.5 ms; aspect kept, black bars when needed). It is put on
+  its highest refresh rate for the session (165/240 Hz: the game's picture is picked up sooner);
+  your own rate comes back when the app closes. Choose another monitor with `--display N`.
 - **Any sim, 100 fps while the app runs.** The goggles show 100 pictures a second; a sim running
   faster judders in them. On an NVIDIA card the driver's "Max Frame Rate" is set to 100 for every
   game while the app runs (Velocidrone, Liftoff, TRYP, The Zone, Uncrashed, DCL, ...), and known
@@ -115,6 +116,9 @@ goggles' decoder about 9-11 ms. What the app does by itself:
   back when the app closes** (or at its next start if the PC crashed), so flying on the monitor
   stays uncapped. Start (or restart) the sim after the app. `--no-sim-cap` turns this off.
 - **The goggles' screen follows the PC** (display sync): no repeated/skipped frames from drift.
+- **No once-a-second hitch:** the goggles ask for a keyframe only when they need one, so the big
+  keyframes come every 10 s instead of every second. Colour conversion runs on the graphics card
+  (~1 ms less per frame).
 
 In the sim: borderless/windowed fullscreen, V-Sync off. Run it on the NVIDIA card that encodes.
 Turn off overlays that hook screen capture (Xbox Game Bar, recording overlays).

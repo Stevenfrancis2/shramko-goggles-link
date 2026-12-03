@@ -174,10 +174,27 @@ def apply(log=print):
     return changed
 
 
+_at_exit = []
+
+
+def also_on_exit(fn):
+    """Run fn() too when the app ends (normal exit or console window closed)."""
+    _at_exit.append(fn)
+
+
+def _run_extra():
+    for fn in _at_exit:
+        try:
+            fn()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def restore_on_exit(log=print):
     """Run restore() at normal exit and when the console window is closed (Windows)."""
     import atexit
     atexit.register(restore, log)
+    atexit.register(_run_extra)
     if os.name == 'nt':
         try:
             import ctypes
@@ -186,6 +203,7 @@ def restore_on_exit(log=print):
             def handler(event):            # 0 Ctrl+C, 1 Ctrl+Break, 2 close, 5 logoff, 6 shutdown
                 if event in (2, 5, 6):
                     restore(log=lambda *_: None)
+                    _run_extra()
                 return 0
             restore_on_exit._h = handler_type(handler)          # keep a reference
             ctypes.windll.kernel32.SetConsoleCtrlHandler(restore_on_exit._h, 1)

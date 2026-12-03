@@ -55,6 +55,14 @@ def max_refresh(device):
     if best > cur.hz:
         before = cur.hz
         cur.hz, cur.fields = best, 0x400000                       # DM_DISPLAYFREQUENCY
-        u.ChangeDisplaySettingsExW(device, ctypes.byref(cur), None, 0x1, None)
+        # for this session only (not saved): restore_refresh() or a restart brings the pilot's
+        # own rate back
+        u.ChangeDisplaySettingsExW(device, ctypes.byref(cur), None, 0, None)
         return before, best
     return cur.hz, cur.hz
+
+
+def restore_refresh(device):
+    """Back to the monitor's saved settings (undoes max_refresh)."""
+    import ctypes
+    ctypes.windll.user32.ChangeDisplaySettingsExW(device, None, None, 0, None)
