@@ -598,6 +598,14 @@ def main():
         except Exception:  # noqa: BLE001
             pass
     log_only(environment_report())
+    if os.name == 'nt' and '--no-sim-cap' not in argv:
+        # sims at the goggles' 100 fps only while this app runs; the pilot's own limit comes back
+        try:
+            import simcaps
+            simcaps.apply(log=say)
+            simcaps.restore_on_exit(log=say)
+        except Exception as e:  # noqa: BLE001
+            log_only('sim frame cap failed: %s' % e)
     adb = deploy.Adb(deploy.find_adb())
     if os.name == 'nt' and not any(a.startswith('--display') for a in argv):
         # race on the 1920x1080 monitor (the goggles' size), at its fastest refresh rate
