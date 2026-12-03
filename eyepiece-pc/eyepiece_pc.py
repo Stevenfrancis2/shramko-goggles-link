@@ -522,8 +522,12 @@ def session(args, ffmpeg, capture, encoder, fps):
             # in-process Desktop Duplication -> NVENC; t_out = when Windows presented the picture,
             # so the log's out>send column covers capture + encode
             import directenc
-            src = directenc.DirectSource(args.display, fps, args.mbit or 60, args.keyframe_seconds,
-                                         codec=getattr(args, 'codec', 'h264'))
+            codec = getattr(args, 'codec', 'h264')
+            # HEVC 80 Mbit/s: on the hardest 3 s of a real Uncrashed flight +1.3 dB PSNR against
+            # H.264 60 (37.3 -> 38.5 mean, worst 5% 33.5 -> 34.6) for +1.2 ms on the cable
+            # (docs/LATENCY.md, finding 23)
+            src = directenc.DirectSource(args.display, fps, args.mbit or (80 if codec == 'hevc' else 60),
+                                         args.keyframe_seconds, codec=codec)
             try:
                 for au, key, t_present in src.frames(stop):
                     send_au(au, key, int(t_present * 1e6))
@@ -654,8 +658,8 @@ def parse_args(argv=None):
                         '(1 = whole screen, 1.5 = 1.5x, 2 = half the screen filling the view)')
     p.add_argument('--fps', type=int, default=0, choices=(0, 60, 75, 90, 100, 120),
                    help='0 = automatic (100 on a graphics card encoder, 60 on the processor)')
-    p.add_argument('--codec', choices=('h264', 'hevc'), default='h264',
-                   help='video format on the direct path (hevc: sharper at the same size)')
+    p.add_argument('--codec', choices=('h264', 'hevc'), default='hevc',
+                   help='video format on the direct path (default hevc at 80 Mbit/s: sharper in fast motion)')
     p.add_argument('--mbit', type=int, default=None, help='bitrate (default 40; 60 with --low-latency on NVIDIA)')
     p.add_argument('--low-latency', action='store_true',
                    help='lowest delay and steadiest frame rate (measured, see docs/LATENCY.md): FLV hand-over, '

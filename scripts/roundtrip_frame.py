@@ -43,7 +43,7 @@ def main():
     adb = deploy.Adb(deploy.find_adb())
     if not adb.find_goggles():
         raise SystemExit('goggles not in service mode: run the launcher once first')
-    adb.shell('busybox pkill -9 eyepiece_bridge; sleep 1; rm -f /data/local/tmp/eyepiece.lock; '
+    adb.shell('busybox pkill -9 eyepiece_bridge; sleep 1; true; '
               'setsid sh -c "exec %s -D hw -O fb -l /data/local/tmp/eyepiece_fb.log" </dev/null >/dev/null 2>&1 &'
               % BRIDGE)
     time.sleep(3)

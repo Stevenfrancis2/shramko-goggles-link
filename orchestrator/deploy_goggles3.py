@@ -262,7 +262,10 @@ def deploy(adb, log=print, bridge_args='', disp_ts=''):
     else:
         raise SystemExit('dji_glasses did not come up with the loader')
     log('[6/6] start bridge + forward...')
-    adb.shell('rm -f /data/local/tmp/eyepiece.lock /data/local/tmp/eyepiece.log; '
+    # keep eyepiece.lock: it is how a new bridge finds a running one and asks it to exit. Deleting
+    # it made a second start collide with the first ("Address already in use"), and on its way
+    # out the loser stopped the head-tracking stream and wiped the log.
+    adb.shell('rm -f /data/local/tmp/eyepiece.log; '
               'setsid sh -c "%s" </dev/null >/dev/null 2>&1 &' % bridge_command(bridge_args, disp_ts))
     time.sleep(3)
     listening = '0100007F:A5B4' in adb.shell('cat /proc/net/tcp')

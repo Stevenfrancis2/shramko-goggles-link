@@ -24,7 +24,7 @@ LOG = '/data/local/tmp/eyepiece.log'
 
 
 def restart_bridge(adb, ts, extra):
-    adb.shell('busybox pkill -9 eyepiece_bridge; sleep 1; rm -f /data/local/tmp/eyepiece.lock %s; '
+    adb.shell('busybox pkill -9 eyepiece_bridge; sleep 1; rm -f %s; '
               'setsid sh -c "%s" </dev/null >/dev/null 2>&1 &'
               % (LOG, deploy.bridge_command(('-M ' + extra).strip(), ts)))
     time.sleep(3)

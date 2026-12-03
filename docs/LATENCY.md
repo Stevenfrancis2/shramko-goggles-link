@@ -227,6 +227,37 @@ over the whole session: 291.
     | p1 VBR cq 19 | 5 / 460 | 1.5 / 12.4 | 8.1 / 9.7 / 28.4 |
     | **p1 VBR capped** | 19 / 113 | 2.2 / 5.0 | **8.8 / 9.7 / 12.1** |
 
+23. **Fast flying is bit-limited: HEVC 80 Mbit/s is the new direct default.** 60 s of a real
+    Uncrashed flight (sharp turns, close to objects) recorded losslessly at the monitor
+    (`scripts/record_reference.py`); frame timing from the game is even even there (98% of frames
+    9-11 ms apart). Every setting scored on the hardest 3 s (300 frames) against that recording:
+
+    | setting | PSNR mean | worst 5% | frame kB p95 | cable p95 |
+    |---|---|---|---|---|
+    | H.264 60 (old default) | 37.25 | 33.45 | 84 | 3.8 ms |
+    | H.264 60 + qmax 22/26 | 37.25 | 33.45 | 84 | 3.8 ms (no effect: maxrate binds) |
+    | H.264 60 + spatial AQ | 36.55 | 32.79 | 84 | 3.8 ms (worse) |
+    | HEVC 60 | 37.68 | 34.00 | 85 | 3.8 ms |
+    | H.264 80 | 38.11 | 34.32 | 113 | 5.1 ms |
+    | **HEVC 80 (new default)** | **38.51** | **34.64** | 112 | 5.1 ms |
+    | H.264 100 | 38.77 | 35.05 | 139 | 6.3 ms |
+    | HEVC 100 | 39.17 | 35.50 | 139 | 6.3 ms |
+
+    The static-scene 44 dB from earlier hid this: in fast close flight the picture is 7 dB worse.
+    Live on the goggles with HEVC 80: 99 fps, 0 drops, total p50/p95/p99 10.8/12.9/14.1 ms
+    (H.264 60 was 10.4/12.3/13.3). `--codec h264` and `--mbit` still override.
+24. **Display judder: the game's 100 fps and the goggles' 100 Hz panel drift against each other.**
+    Bridge `-M` in 3 s windows: push->latch p50 walks 2.8 -> 9.4 -> 7.2 -> 4.5 ms, so the phase
+    slides through a whole refresh every few tens of seconds. Near the edge, frames miss their refresh:
+    refresh interval p95 20 ms, max 30 ms (a picture held twice, the next one skipped) in those
+    windows, 10.8-12.5 ms in the others. Likely part of the "dizzy near objects" feel. qsync is
+    refused (finding 16), so the fix has to be on the PC: pace the frames to the goggles' refresh.
+25. **"Two bridges" on deploy came from deleting `eyepiece.lock`.** The bridge's take-over
+    (newest asks the old one to exit) relies on that lock; deploy step 6 and two scripts removed it,
+    so a second start (e.g. the launcher re-deploying while another sender ran) collided
+    ("Address already in use"), and on its way out the loser stopped head tracking and truncated
+    the log. The lock is no longer deleted.
+
 ## `--low-latency` (what it picks)
 
 | Monitor that is captured | Hand-over | Screen polling | Pacing | Scale | Bitrate (NVIDIA) |
