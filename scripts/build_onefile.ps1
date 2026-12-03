@@ -1,4 +1,4 @@
-# Build the single-file installer installer-out\onefile-dist\ShramkoGogglesLink-Setup-<version>.exe.
+# Build the single-file installer installer-out\onefile-dist\ShramkoGogglesLink-SteFPV-Setup-<version>.exe.
 # ASCII only. Run from anywhere:
 #   powershell -ExecutionPolicy Bypass -File scripts\build_onefile.ps1
 # The version comes from __version__ in shramko_goggles_link.py and ends up in the file name,
@@ -23,7 +23,7 @@ if (-not (Test-Path $ico)) {
     --workpath (Join-Path $root 'installer-out\onefile-build') `
     (Join-Path $root 'packaging\ShramkoGogglesLink-Setup.spec')
 if ($LASTEXITCODE -ne 0) { throw ('PyInstaller failed with code {0}' -f $LASTEXITCODE) }
-$exe = Join-Path $root ('installer-out\onefile-dist\ShramkoGogglesLink-Setup-{0}.exe' -f $ver)
+$exe = Join-Path $root ('installer-out\onefile-dist\ShramkoGogglesLink-SteFPV-Setup-{0}.exe' -f $ver)
 if (-not (Test-Path $exe)) { throw ('expected {0}' -f $exe) }
 $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
 Write-Host ('built {0} ({1} bytes)' -f $exe, (Get-Item $exe).Length)
