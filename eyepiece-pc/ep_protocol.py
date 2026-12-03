@@ -24,6 +24,7 @@ EP_PONG = 0x82    # u64 t_pc_us, u64 t_dev_us
 EP_LOG = 0x83     # UTF-8 text
 EP_FRAME = 0x84   # ep_frame_t
 EP_INFO = 0x85    # ep_info_t
+EP_KEYREQ = 0x86  # empty: the goggles' decoder waits for a keyframe (SteFPV bridge)
 
 EP_FLAG_KEY = 0x01
 

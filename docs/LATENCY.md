@@ -293,6 +293,13 @@ over the whole session: 291.
     The video processor's extra "sharpness" is aliasing: stripes that are not in the picture, which
     crawl in motion and cost encoder bits. The shader is compiled at start with d3dcompiler_47
     (part of Windows); if that fails the video processor is used. `SHRAMKO_SCALER=vp` forces it.
+30. **Keyframes only when the goggles need one.** A real flight (`fly-3`, 220k frames, keyframe every
+    1 s): keyframes 71 kB against 13 kB, cable p50 4.4 vs 2.2 ms, total p50 12.4 vs 9.0 ms: a
+    3.4 ms hitch once a second (and a sharpness "pulse" under the rate cap). The bridge only needs
+    a keyframe at start, after a queue overflow or a decode error, and it knows when (g_need_key).
+    Now it says so (`EP_KEYREQ` 0x86, at most 5/s while it waits) and the PC makes the next frame
+    a keyframe; regular keyframes then come every 10 s only. A bridge that never asks keeps the
+    1 s keyframes. Recovery after an overflow: next frame instead of up to 1 s.
 
 ## `--low-latency` (what it picks)
 

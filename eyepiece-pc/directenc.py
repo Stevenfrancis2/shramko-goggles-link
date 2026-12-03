@@ -42,7 +42,10 @@ class DirectSource:
         self.cap = self._open_capture(display)
         self.fps = fps
         self.max_fps = max_fps or fps
-        self.period = fps * keyframe_s
+        self.period = fps * keyframe_s          # regular keyframes while the goggles never ask
+        self.period_asked = fps * 10            # once they ask for keyframes: a safety net only
+        self.keyreqs = 0
+        self._want_key = False
         bitrate = int(mbit * 1_000_000)
         self.codec = codec
         cc = av.CodecContext.create('hevc_nvenc' if codec == 'hevc' else 'h264_nvenc', 'w')
@@ -51,7 +54,7 @@ class DirectSource:
         cc.time_base = Fraction(1, 1000)        # pts in ms of present time
         cc.framerate = Fraction(fps, 1)
         cc.bit_rate = bitrate
-        cc.gop_size = self.period
+        cc.gop_size = max(self.period, self.period_asked)   # keyframes are forced below
         cc.max_b_frames = 0
         cc.options = {
             # p1: fastest (encode 2.4 ms; p4 measured +1 ms on the goggles).
@@ -74,6 +77,11 @@ class DirectSource:
     def _open_capture(self, display):
         import ddacap
         return ddacap.DDACapture(display, fit=(WIDTH, HEIGHT))
+
+    def request_key(self):
+        """The goggles' decoder waits for a keyframe: make the next frame one (any thread)."""
+        self.keyreqs += 1
+        self._want_key = True
 
     def close(self):
         try:
@@ -109,7 +117,9 @@ class DirectSource:
                     continue
                 tokens -= 1
                 frame.pts = int(t_present * 1000)
-                if n - last_key >= self.period:
+                period = self.period_asked if self.keyreqs else self.period
+                if self._want_key or n - last_key >= period:
+                    self._want_key = False
                     frame.pict_type = av.video.frame.PictureType.I
                     last_key = n
                 n += 1

@@ -36,6 +36,9 @@ enum {
     EP_LOG    = 0x83,  /* UTF-8 text                                             */
     EP_FRAME  = 0x84,  /* ep_frame_t, one per displayed frame                    */
     EP_INFO   = 0x85,  /* ep_info_t, sent once on connect                        */
+    EP_KEYREQ = 0x86,  /* empty: the decoder waits for a keyframe (start, queue
+                          overflow, decode error). SteFPV: the PC sends one at
+                          once, so it can space its regular keyframes far apart */
 };
 
 #define EP_FLAG_KEY 0x01

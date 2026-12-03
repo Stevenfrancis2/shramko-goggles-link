@@ -252,6 +252,8 @@ static pthread_mutex_t g_q_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_q_cv = PTHREAD_COND_INITIALIZER;
 static uint32_t g_dropped;
 static int g_need_key = 1;
+static uint64_t g_keyreq_t;            /* last EP_KEYREQ sent (rate limit: 5/s) */
+static void tx(uint8_t type, const void *payload, uint32_t len);
 
 static void q_clear_locked(void) {
     while (g_qn) { free(g_q[g_qh].buf); g_qh = (g_qh + 1) % QCAP; g_qn--; g_dropped++; }
@@ -259,7 +261,14 @@ static void q_clear_locked(void) {
 
 static void q_push(au_t a) {
     pthread_mutex_lock(&g_q_mu);
-    if (g_need_key && !a.key) { g_dropped++; free(a.buf); pthread_mutex_unlock(&g_q_mu); return; }
+    if (g_need_key && !a.key) {
+        uint64_t t = now_us();
+        int ask = t - g_keyreq_t > 200000;
+        if (ask) g_keyreq_t = t;
+        g_dropped++; free(a.buf); pthread_mutex_unlock(&g_q_mu);
+        if (ask) tx(EP_KEYREQ, NULL, 0);   /* ask the PC for a keyframe now */
+        return;
+    }
     g_need_key = 0;
     /* a keyframe makes everything queued before it irrelevant: if we are
      * lagging, skip ahead instead of letting latency accumulate            */

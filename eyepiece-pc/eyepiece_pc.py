@@ -380,6 +380,10 @@ def reader_loop(sock, stats, opentrack, stop, on_log):
                     stats['lat'].on_pong(t_pc, t_dev)
             elif mtype == ep.EP_INFO:
                 stats['info'] = ep.parse_info(payload)
+            elif mtype == ep.EP_KEYREQ:
+                stats['keyreq'] = stats.get('keyreq', 0) + 1
+                if stats.get('on_keyreq'):
+                    stats['on_keyreq']()
             elif mtype == ep.EP_LOG:
                 line = payload.decode('utf-8', 'replace').rstrip()
                 stats['goggles_log'].append(line)
@@ -533,6 +537,9 @@ def session(args, ffmpeg, capture, encoder, fps):
             cls = directenc.PacedTestSource if args.source == 'test' else directenc.DirectSource
             src = cls(args.display, fps, args.mbit or (80 if codec == 'hevc' else 60),
                       args.keyframe_seconds, codec=codec)
+            # goggles that ask for keyframes get one at once, and the regular ones only every
+            # 10 s (a keyframe is ~5x a normal frame: +3.4 ms once a second, docs finding 30)
+            stats['on_keyreq'] = src.request_key
             try:
                 for au, key, t_present in src.frames(stop):
                     send_au(au, key, int(t_present * 1e6))
