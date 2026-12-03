@@ -450,6 +450,10 @@ def _ep_codec(args, capture):
     return ep.EP_CODEC_H264
 
 
+class _LinkError(OSError):
+    """The connection to the goggles failed (as opposed to the screen grab or the encoder)."""
+
+
 class _SessionDone(Exception):
     """The direct capture loop ended normally."""
 
@@ -481,10 +485,13 @@ def session(args, ffmpeg, capture, encoder, fps):
     result = dict(reason='ended', shown=0, sent=0, seconds=0.0, err='')
     proc = None
     try:
-        with send_lock:
-            sock.sendall(ep.stream_msg(WIDTH, HEIGHT, fps, codec=_ep_codec(args, capture)))
-            if args.headtrack:
-                sock.sendall(ep.ctrl_msg(ep.EP_OP_HEADTRACK, 1))
+        try:
+            with send_lock:
+                sock.sendall(ep.stream_msg(WIDTH, HEIGHT, fps, codec=_ep_codec(args, capture)))
+                if args.headtrack:
+                    sock.sendall(ep.ctrl_msg(ep.EP_OP_HEADTRACK, 1))
+        except OSError as e:
+            raise _LinkError(e)
         opentrack = OpentrackForwarder(args.opentrack_port)
         t = threading.Thread(target=reader_loop, args=(sock, stats, opentrack, stop, args.on_goggles_log),
                              daemon=True)
@@ -500,8 +507,11 @@ def session(args, ffmpeg, capture, encoder, fps):
             pts = max(lat.now_us(), state['last_pts'] + 1)
             state['last_pts'] = pts
             stats['lat'].on_sent(pts, t_out, pts, len(au), key)
-            with send_lock:
-                sock.sendall(ep.video_msg(au, pts, key, codec=_ep_codec(args, capture)))
+            try:
+                with send_lock:
+                    sock.sendall(ep.video_msg(au, pts, key, codec=_ep_codec(args, capture)))
+            except OSError as e:
+                raise _LinkError(e)
             stats['sent'] += 1
             stats['keys'] += key
             stats['bytes'] += len(au)
@@ -575,9 +585,17 @@ def session(args, ffmpeg, capture, encoder, fps):
                 break
     except _SessionDone:
         pass
-    except OSError as e:
+    except _LinkError as e:
         stats['lost'] = True
         result['err'] = str(e)
+    except OSError as e:
+        # the screen grab or the encoder failed (e.g. a game switching the screen mode): start
+        # the capture again over the same goggles; only a dead connection means reinstalling
+        if stats['lost']:                  # the goggles were already gone: that's the cause
+            result['err'] = str(e)
+        else:
+            result['err'] = 'capture: %s' % e
+            result['capture_failed'] = True     # decided before our own close() below
     finally:
         result['seconds'] = time.monotonic() - (locals().get('t0') or time.monotonic())
         if proc is not None:
@@ -595,7 +613,7 @@ def session(args, ffmpeg, capture, encoder, fps):
             pass
     result['shown'], result['sent'] = stats['shown'], stats['sent']
     result['goggles_log'] = stats['goggles_log'][-12:]
-    if stats['lost'] and result['reason'] != 'blind':
+    if stats['lost'] and result['reason'] != 'blind' and not result.get('capture_failed'):
         result['reason'] = 'lost'
     return result
 
