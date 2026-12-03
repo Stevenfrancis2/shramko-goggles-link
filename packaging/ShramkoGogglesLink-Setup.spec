@@ -17,12 +17,12 @@ from PyInstaller.utils.hooks import collect_submodules
 ROOT = os.path.abspath(os.path.join(SPECPATH, '..'))
 FFMPEG = os.environ.get('SHRAMKO_FFMPEG') or os.path.join(
     ROOT, 'installer-out', 'dist', 'ShramkoGogglesLink', '_internal', 'ffmpeg.exe')
-ADB_DIR = os.environ.get('SHRAMKO_ADB_DIR') or r'C:\dev\_tools\platform-tools'
+ADB_DIR = os.environ.get('SHRAMKO_ADB_DIR') or os.path.join(ROOT, 'platform-tools')
 
 with open(os.path.join(ROOT, 'shramko_goggles_link.py'), encoding='utf-8') as _f:
     VERSION = re.search(r"^__version__ = '(\d+)\.(\d+)\.(\d+)'", _f.read(), re.M).groups()
 VER = '.'.join(VERSION)
-NAME = 'ShramkoGogglesLink-Setup-' + VER
+NAME = 'ShramkoGogglesLink-SteFPV-Setup-' + VER
 
 # Windows version resource, generated from the template so the numbers cannot drift apart.
 with open(os.path.join(ROOT, 'packaging', 'version_info.txt'), encoding='utf-8') as _f:
@@ -33,8 +33,9 @@ with open(VERSION_FILE, 'w', encoding='utf-8') as _f:
     _f.write(_info)
 
 hiddenimports = ['_paths', 'goggles_usb', 'deploy_goggles3', 'duml', 'eyepiece_pc', 'ep_protocol', 'annexb', 'latency',
-                 'winpnp', 'winreg']
+                 'winpnp', 'winreg', 'flvdemux', 'ddacap', 'directenc', 'racing', 'numpy']
 hiddenimports += collect_submodules('usb')
+hiddenimports += collect_submodules('av')     # direct capture: PyAV with h264_nvenc (LGPL FFmpeg libs)
 
 a = Analysis(
     [os.path.join(ROOT, 'shramko_goggles_link.py')],

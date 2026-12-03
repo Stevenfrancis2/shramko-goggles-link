@@ -25,7 +25,7 @@ import sys
 import time
 from pathlib import Path
 
-__version__ = '1.2.0'
+__version__ = '1.3.0'
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / 'orchestrator'))
@@ -590,15 +590,27 @@ def main():
                 return argv_[i + 1]
         return ''
 
-    say('== Shramko Goggles Link %s ==' % __version__)
+    say('== Shramko Goggles Link %s - SteFPV racing build ==' % __version__)
     if os.name == 'nt':
         try:
             import ctypes
-            ctypes.windll.kernel32.SetConsoleTitleW('Shramko Goggles Link %s' % __version__)
+            ctypes.windll.kernel32.SetConsoleTitleW('Shramko Goggles Link SteFPV %s' % __version__)
         except Exception:  # noqa: BLE001
             pass
     log_only(environment_report())
     adb = deploy.Adb(deploy.find_adb())
+    if os.name == 'nt' and not any(a.startswith('--display') for a in argv):
+        # race on the 1920x1080 monitor (the goggles' size), at its fastest refresh rate
+        try:
+            import racing
+            d, name = racing.racing_display()
+            if name:
+                before, after = racing.max_refresh(name)
+                argv = list(argv) + ['--display=%d' % d]
+                say('Racing monitor: screen %d (1920x1080), %d Hz%s' % (
+                    d, after, '' if before == after else ' (was %d)' % before))
+        except Exception as e:  # noqa: BLE001
+            log_only('racing monitor check failed: %s' % e)
     stream_args = ['--source', 'desktop', '--keyframe-seconds', '1', '--headtrack', '--quiet']
     stream_args += [a for a in argv if a.startswith('--encoder') or a.startswith('--capture')
                     or a.startswith('--fps') or a.startswith('--frames') or a.startswith('--mbit')
