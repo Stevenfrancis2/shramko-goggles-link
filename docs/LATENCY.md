@@ -283,6 +283,16 @@ over the whole session: 291.
     Rate Limiter V3, the Control Panel's "Max Frame Rate") through nvapi DRS, set to 100 while the
     app runs and put back on exit. TRYP FPV with its own limit at 0: about 1350 screen updates/s
     without, about 107/s with it (the rest of the desktop adds a few). Read by the game at launch.
+29. **Sharper non-1080p monitors: Lanczos-3 compute shader instead of the video processor.**
+    Fixed 4K test image (HUD text, thin lines, zone plate) against a CPU Lanczos-3 reference:
+    | scaler | PSNR vs reference | sharpness (ref 99.5) | GPU per 4K frame |
+    |---|---|---|---|
+    | D3D11 video processor (1.4.x) | 22.5 dB | 122.9 (aliasing: false stripes) | 0.26 ms |
+    | Lanczos-2 shader | 30.8 dB | 91.5 (a bit soft) | 0.27 ms |
+    | **Lanczos-3 shader (new default)** | **53.3 dB** | 99.6 | 0.51 ms |
+    The video processor's extra "sharpness" is aliasing: stripes that are not in the picture, which
+    crawl in motion and cost encoder bits. The shader is compiled at start with d3dcompiler_47
+    (part of Windows); if that fails the video processor is used. `SHRAMKO_SCALER=vp` forces it.
 
 ## `--low-latency` (what it picks)
 

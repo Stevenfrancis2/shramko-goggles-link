@@ -112,7 +112,8 @@ def fit_rect(sw, sh, ow, oh):
 
 
 class _Scaler:
-    """GPU scale of the duplicated monitor picture into an ow x oh BGRA texture."""
+    """GPU scale with the D3D11 video processor (driver's own filter) into an ow x oh BGRA texture."""
+    dst_format = 87                                  # DXGI_FORMAT_B8G8R8A8_UNORM
 
     def __init__(self, device, ctx, sw, sh, ow, oh):
         self.ctx = ctx
@@ -154,6 +155,124 @@ class _Scaler:
     def close(self):
         for p in (self.oview, self.iview, self.dst, self.src, self.vp, self.enum, self.vctx, self.vdev):
             _release(p)
+
+
+_LANCZOS_HLSL = r"""
+Texture2D<float4> src : register(t0);
+RWTexture2D<unorm float4> dst : register(u0);
+static const float PI = 3.14159265;
+float lw(float x) {
+    x = abs(x);
+    if (x < 1e-4) return 1.0;
+    if (x >= A) return 0.0;
+    float px = PI * x;
+    return A * sin(px) * sin(px / A) / (px * px);
+}
+[numthreads(16, 16, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= OW || id.y >= OH) return;
+    if (id.x < DL || id.x >= DL + DW || id.y < DT || id.y >= DT + DH) {
+        dst[id.xy] = float4(0, 0, 0, 1);
+        return;
+    }
+    float sx = (float)SW / DW, sy = (float)SH / DH;
+    float cx = (id.x - DL + 0.5) * sx - 0.5, cy = (id.y - DT + 0.5) * sy - 0.5;
+    float fx = max(sx, 1.0), fy = max(sy, 1.0);
+    int x0 = (int)floor(cx - A * fx) + 1, x1 = (int)floor(cx + A * fx);
+    int y0 = (int)floor(cy - A * fy) + 1, y1 = (int)floor(cy + A * fy);
+    float3 c = 0;
+    float ws = 0;
+    for (int y = y0; y <= y1; y++) {
+        float wy = lw((y - cy) / fy);
+        int yy = clamp(y, 0, SH - 1);
+        for (int x = x0; x <= x1; x++) {
+            float w = wy * lw((x - cx) / fx);
+            c += w * src.Load(int3(clamp(x, 0, SW - 1), yy, 0)).rgb;
+            ws += w;
+        }
+    }
+    c = saturate(c / ws);
+    dst[id.xy] = float4(c.b, c.g, c.r, 1);   // RGBA8 texture holding BGRA bytes
+}
+"""
+
+
+def _compile_cs(source, defines):
+    """HLSL -> cs_5_0 bytecode with d3dcompiler_47.dll (part of Windows)."""
+    comp = ctypes.WinDLL('d3dcompiler_47.dll')
+    text = ''.join('#define %s %s\n' % kv for kv in defines.items()) + source
+    data = text.encode('ascii')
+    code, err = ctypes.c_void_p(), ctypes.c_void_p()
+    r = comp.D3DCompile(data, ctypes.c_size_t(len(data)), None, None, None, b'main', b'cs_5_0',
+                        ctypes.c_uint(1 << 14), 0, ctypes.byref(code), ctypes.byref(err))  # OPTIMIZATION_LEVEL3
+    if r < 0:
+        msg = ''
+        if err.value:
+            msg = ctypes.string_at(_call(err, 3, ctypes.c_void_p), _call(err, 4, ctypes.c_size_t)).decode('ascii', 'replace')
+            _release(err)
+        raise OSError('D3DCompile failed: 0x%08X %s' % (r & 0xFFFFFFFF, msg[:300]))
+    if err.value:
+        _release(err)
+    return code
+
+
+class _LanczosScaler:
+    """GPU scale with a Lanczos compute shader (sharper than the video processor, no aliasing),
+    into an ow x oh texture whose bytes are BGRA (format R8G8B8A8: storable from a shader)."""
+    dst_format = 28                                  # DXGI_FORMAT_R8G8B8A8_UNORM
+
+    def __init__(self, device, ctx, sw, sh, ow, oh, lobes=2):
+        self.ctx = ctx
+        self.ow, self.oh = ow, oh
+        l, t, r, b = fit_rect(sw, sh, ow, oh)
+        blob = _compile_cs(_LANCZOS_HLSL, dict(SW=sw, SH=sh, OW=ow, OH=oh, DL=l, DT=t, DW=r - l, DH=b - t,
+                                               A='%d.0' % lobes))
+        self.cs = ctypes.c_void_p()
+        try:
+            _hr(_call(device, 18, HRESULT, ctypes.c_void_p(_call(blob, 3, ctypes.c_void_p)),
+                      ctypes.c_void_p(_call(blob, 4, ctypes.c_size_t)), None, ctypes.byref(self.cs)),
+                'CreateComputeShader')
+        finally:
+            _release(blob)
+        self.src, self.dst = ctypes.c_void_p(), ctypes.c_void_p()
+        td = D3D11_TEXTURE2D_DESC(sw, sh, 1, 1, 87, 1, 0, 0, 0x08, 0, 0)      # SRV
+        _hr(_call(device, 5, HRESULT, ctypes.byref(td), None, ctypes.byref(self.src)), 'CreateTexture2D src')
+        td = D3D11_TEXTURE2D_DESC(ow, oh, 1, 1, 28, 1, 0, 0, 0x80, 0, 0)      # UAV
+        _hr(_call(device, 5, HRESULT, ctypes.byref(td), None, ctypes.byref(self.dst)), 'CreateTexture2D dst')
+        self.srv, self.uav = ctypes.c_void_p(), ctypes.c_void_p()
+        _hr(_call(device, 7, HRESULT, self.src, None, ctypes.byref(self.srv)), 'CreateShaderResourceView')
+        _hr(_call(device, 8, HRESULT, self.dst, None, ctypes.byref(self.uav)), 'CreateUnorderedAccessView')
+        self._srvs = (ctypes.c_void_p * 1)(self.srv.value)
+        self._uavs = (ctypes.c_void_p * 1)(self.uav.value)
+        self._none = (ctypes.c_void_p * 1)(None)
+        self._counts = (ctypes.c_uint * 1)(0xFFFFFFFF)
+
+    def run(self, tex):
+        c = self.ctx
+        _call(c, 47, None, self.src, tex)                                       # CopyResource
+        _call(c, 69, None, self.cs, None, 0)                                    # CSSetShader
+        _call(c, 67, None, 0, 1, self._srvs)                                    # CSSetShaderResources
+        _call(c, 68, None, 0, 1, self._uavs, self._counts)                      # CSSetUnorderedAccessViews
+        _call(c, 41, None, (self.ow + 15) // 16, (self.oh + 15) // 16, 1)       # Dispatch
+        _call(c, 68, None, 0, 1, self._none, self._counts)                      # unbind
+        _call(c, 67, None, 0, 1, self._none)
+
+    def close(self):
+        for p in (self.uav, self.srv, self.dst, self.src, self.cs):
+            _release(p)
+
+
+def make_scaler(device, ctx, sw, sh, ow, oh, kind=None):
+    """kind: 'lanczos3' (default, sharpest without aliasing), 'lanczos' (2 lobes) or 'vp' (video processor).
+    SHRAMKO_SCALER overrides. Falls back to the video processor if the shader can't be made."""
+    import os
+    kind = os.environ.get('SHRAMKO_SCALER', kind or 'lanczos3')
+    if kind.startswith('lanczos'):
+        try:
+            return _LanczosScaler(device, ctx, sw, sh, ow, oh, lobes=3 if kind == 'lanczos3' else 2)
+        except OSError:
+            pass
+    return _Scaler(device, ctx, sw, sh, ow, oh)
 
 
 class DDACapture:
@@ -214,9 +333,10 @@ class DDACapture:
         for p in (out1, out, ad):
             _release(p)
         if scale:
-            self.scaler = _Scaler(self.device, self.ctx, self.width, self.height, *self.fit)
+            self.scaler = make_scaler(self.device, self.ctx, self.width, self.height, *self.fit)
             self.width, self.height = self.fit
-        td = D3D11_TEXTURE2D_DESC(self.width, self.height, 1, 1, 87, 1, 0, 3, 0, 0x20000, 0)
+        fmt = self.scaler.dst_format if self.scaler else 87   # bytes are BGRA either way
+        td = D3D11_TEXTURE2D_DESC(self.width, self.height, 1, 1, fmt, 1, 0, 3, 0, 0x20000, 0)
         _hr(_call(self.device, 5, HRESULT, ctypes.byref(td), None, ctypes.byref(self.staging)),
             'CreateTexture2D')
         self.info = DXGI_OUTDUPL_FRAME_INFO()
