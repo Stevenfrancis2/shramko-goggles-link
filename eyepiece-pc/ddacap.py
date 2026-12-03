@@ -235,14 +235,30 @@ class DDACapture:
             _release(p)
 
     def reopen(self):
+        """Start over after a mode change (a game going fullscreen, a resolution switch, a UAC
+        prompt). Windows refuses capture for a moment then (E_ACCESSDENIED and similar): keep
+        trying from grab() instead of failing. Returns True when capture runs again."""
         self.close()
-        self._open()
+        try:
+            self._open()
+            self._broken = False
+        except OSError:
+            self._broken = True
+            for p in (self.staging, self.dupl, self.ctx, self.device):
+                _release(p)
+        return not self._broken
 
     def grab(self, timeout_ms=50, into=None):
         """Wait for the next new picture. Returns (bgra ndarray, present time in perf_counter
         seconds) or None if the screen did not change within timeout_ms.
         into=(address, linesize): copy the picture straight there instead (one memory copy);
         the first element of the result is then None."""
+        if getattr(self, '_broken', False):                                 # capture lost: retry
+            import time
+            time.sleep(timeout_ms / 1000)
+            self.stats['reopens'] = self.stats.get('reopens', 0) + 1
+            self.reopen()
+            return None
         if self._held:
             _call(self.dupl, 14, HRESULT)                                   # ReleaseFrame
             self._held = False
@@ -251,10 +267,11 @@ class DDACapture:
         if (r & 0xFFFFFFFF) == DXGI_ERROR_WAIT_TIMEOUT:
             self.stats['timeouts'] += 1
             return None
-        if (r & 0xFFFFFFFF) == DXGI_ERROR_ACCESS_LOST:
-            self.reopen()                                                   # mode change, fullscreen switch
+        if r < 0:
+            # ACCESS_LOST (mode change, fullscreen switch), INVALID_CALL, ...: start the capture over
+            self.stats['reopens'] = self.stats.get('reopens', 0) + 1
+            self.reopen()
             return None
-        _hr(r, 'AcquireNextFrame')
         self._held = True
         self.stats['acquired'] += 1
         if self.info.AccumulatedFrames > 1:
@@ -271,8 +288,12 @@ class DDACapture:
                 _call(self.ctx, 47, None, self.staging, self.scaler.dst)        # CopyResource
             else:
                 _call(self.ctx, 47, None, self.staging, tex)                    # CopyResource
-        finally:
+        except OSError:                                                     # device lost mid-switch
             _release(tex)
+            self.stats['reopens'] = self.stats.get('reopens', 0) + 1
+            self.reopen()
+            return None
+        _release(tex)
         m = D3D11_MAPPED_SUBRESOURCE()
         _hr(_call(self.ctx, 14, HRESULT, self.staging, 0, 1, 0, ctypes.byref(m)), 'Map')
         try:
