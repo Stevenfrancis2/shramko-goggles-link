@@ -40,9 +40,8 @@ def available(display=0):
 class DirectSource:
     def __init__(self, display=0, fps=100, mbit=60, keyframe_s=1, max_fps=None, preset='p1', codec='h264'):
         import av
-        import ddacap
         self.av = av
-        self.cap = ddacap.DDACapture(display)
+        self.cap = self._open_capture(display)
         if (self.cap.width, self.cap.height) != (WIDTH, HEIGHT):
             raise OSError('direct path needs a 1920x1080 monitor (this one is %dx%d)'
                           % (self.cap.width, self.cap.height))
@@ -76,6 +75,10 @@ class DirectSource:
         self.stats = dict(thinned=0, queued_max=0)
         self.timing = []
         boost_process()
+
+    def _open_capture(self, display):
+        import ddacap
+        return ddacap.DDACapture(display)
 
     def close(self):
         try:
@@ -149,6 +152,56 @@ class DirectSource:
         finally:
             own.set()
             th.join(timeout=1)
+
+
+class _PacedCapture:
+    """Stand-in for DDACapture: a moving picture presented at exactly `fps` by the PC clock, like
+    a sim capped at 100 fps. For tests (display sync, pacing) without a game on screen."""
+    width, height = WIDTH, HEIGHT
+
+    def __init__(self, fps=100):
+        import numpy as np
+        self.np = np
+        self.period = 1.0 / fps
+        self.t_next = time.perf_counter() + self.period
+        self.n = 0
+        self.stats = dict(acquired=0, missed=0, timeouts=0)
+        x = np.arange(WIDTH, dtype=np.uint16)
+        self.ramp = ((x * 255) // WIDTH).astype(np.uint8)
+
+    def grab(self, timeout_ms=50, into=None):
+        import ctypes
+        while True:                                   # sleep, then spin the last 1.5 ms
+            left = self.t_next - time.perf_counter()
+            if left <= 0:
+                break
+            time.sleep(left - 0.0015) if left > 0.002 else None
+        t = self.t_next
+        self.t_next += self.period
+        if time.perf_counter() - t > 5 * self.period:  # fell far behind: restart the clock
+            self.t_next = time.perf_counter() + self.period
+        ptr, stride = into
+        buf = (ctypes.c_uint8 * (stride * HEIGHT)).from_address(ptr)
+        img = self.np.frombuffer(buf, dtype=self.np.uint8).reshape(HEIGHT, stride)[:, :WIDTH * 4]
+        img = img.reshape(HEIGHT, WIDTH, 4)
+        shift = (self.n * 16) % WIDTH                  # a bar sweeping across, 1600 px/s
+        img[:, :, 0] = self.np.roll(self.ramp, shift)
+        img[:, :, 1] = 40
+        img[:, :, 2] = self.np.roll(self.ramp[::-1], shift)
+        img[:, :, 3] = 255
+        img[:, max(0, shift - 40):shift, :3] = 255
+        self.n += 1
+        self.stats['acquired'] += 1
+        return img, t
+
+    def close(self):
+        pass
+
+
+class PacedTestSource(DirectSource):
+    """DirectSource with the paced test picture instead of the screen."""
+    def _open_capture(self, display):
+        return _PacedCapture(100)
 
 
 def _boost_thread():

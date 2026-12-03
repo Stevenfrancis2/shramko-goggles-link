@@ -319,6 +319,10 @@ def working_pipelines(ffmpeg, source, display, want_encoder=None, want_capture=N
         if not why:
             found = True
             yield 'direct', 'h264_nvenc'
+    if want_capture == 'direct' and source == 'test' and os.name == 'nt':
+        found = True
+        yield 'direct', 'h264_nvenc'            # paced 100 fps test picture (directenc.PacedTestSource)
+        return
     if want_capture == 'direct':
         return
     for capture in captures:
@@ -526,8 +530,9 @@ def session(args, ffmpeg, capture, encoder, fps):
             # HEVC 80 Mbit/s: on the hardest 3 s of a real Uncrashed flight +1.3 dB PSNR against
             # H.264 60 (37.3 -> 38.5 mean, worst 5% 33.5 -> 34.6) for +1.2 ms on the cable
             # (docs/LATENCY.md, finding 23)
-            src = directenc.DirectSource(args.display, fps, args.mbit or (80 if codec == 'hevc' else 60),
-                                         args.keyframe_seconds, codec=codec)
+            cls = directenc.PacedTestSource if args.source == 'test' else directenc.DirectSource
+            src = cls(args.display, fps, args.mbit or (80 if codec == 'hevc' else 60),
+                      args.keyframe_seconds, codec=codec)
             try:
                 for au, key, t_present in src.frames(stop):
                     send_au(au, key, int(t_present * 1e6))

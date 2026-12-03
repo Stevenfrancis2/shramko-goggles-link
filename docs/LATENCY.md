@@ -257,6 +257,23 @@ over the whole session: 291.
     so a second start (e.g. the launcher re-deploying while another sender ran) collided
     ("Address already in use"), and on its way out the loser stopped head tracking and truncated
     the log. The lock is no longer deleted.
+26. **Display sync (genlock) on the goggles: the panel follows the PC.** `libduml_hal.so` has
+    `duss_hal_display_timing_detail_get/set` (u32 struct: clk kHz, hdisp, hsync start/end, htotal,
+    0, vdisp, vsync start/end, vtotal). Stock: 237600 kHz, 2135 x 1112 = 100.0792 Hz. `dsync_init`
+    and qsync return -1009, but detail_set works live (~0.05 ms): one long refresh (~27 ms), then
+    the new rate, with the phase moved back ~2.7 ms (+-0.7) whatever the moment of the call. Pairs
+    near stock step the rate by ~20-40 ppm (e.g. 2131 x 1115 = 99.9973 Hz, the PC's 100 fps in the
+    goggles' clock). The bridge (`goggles-mods/bridge/genlock.inc`) measures push->latch of every
+    frame (1 s circular means), fits the slide to get the PC's rate, sets the closest pair, and
+    moves the phase (one more change) when frames land outside 3.6-8.0 ms before the refresh.
+    Stock timing is put back on exit; nothing is stored, nothing in /system. Test-pattern stream
+    paced at exactly 100 Hz on the PC, 8 min (`display_latency.py --source test`):
+    - before: push->latch walks 3-11 ms; every ~12 s a burst of 20-30 ms refreshes (repeat+skip).
+    - after: locked in ~50 s (5 changes), then none for 7 min; push->latch p50 4.9-7.5 ms;
+      refresh interval p95 10.3-10.7 ms in all 139 windows after lock (0 above 12 ms). Single
+      20 ms intervals remain in about a quarter of the 3 s windows: the Python test source's own
+      jitter on the PC, not drift. End to end: total p50/p95/p99 9.1/11.4/12.0 ms.
+    `EYEPIECE_GENLOCK=0` on the bridge turns it off.
 
 ## `--low-latency` (what it picks)
 

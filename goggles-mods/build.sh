@@ -14,7 +14,8 @@ STRIP="$NDKBIN/llvm-strip.exe"
 mkdir -p "$OUT"
 
 MOD_CFLAGS="-shared -fPIC -O2 -fno-builtin -nostdlib -I$SRC/include -I$SRC/mods"
-BR="$SRC/mods/eyepiece/bridge"
+# bridge: vendored copy of natartos mods/eyepiece/bridge + display sync (genlock.inc)
+BR="${BR:-$(cd "$(dirname "$0")" && pwd)/bridge}"
 
 echo "== loader =="
 "$CLANG" $MOD_CFLAGS -Wl,-soname,natartos_loader.so -o "$OUT/natartos_loader.so" "$SRC/src/natartos_loader.c"
