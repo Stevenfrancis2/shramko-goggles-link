@@ -15,8 +15,7 @@ On top of that (and for AMD/Intel cards) the sims' own settings files, which cap
   Unreal (GameUserSettings.ini FrameRateLimit): Uncrashed, TRYP FPV, DCL - The Game,
     FPV Kamikaze Drone
   Godot (settings.cfg fps_limit): The Zone
-  Liftoff (Config/System.xml LimitFramerate): only switches Liftoff's own limiter on; its slider
-    must be set to 100 once in the game.
+  (Liftoff and Velocidrone keep their limit where no file can set it to 100: the driver covers them.)
 Part of Shramko Goggles Link (AGPL-3.0-or-later).
 """
 import json
@@ -70,9 +69,6 @@ def sims():
     p = _roaming() / 'Godot' / 'app_userdata' / 'The Zone' / 'settings.cfg'
     if p.exists():
         found.append(('The Zone', p, 'thezone', 'fps_limit'))
-    p = _local().parent / 'LocalLow' / 'LuGus Studios' / 'Liftoff' / 'Config' / 'System.xml'
-    if p.exists():
-        found.append(('Liftoff', p, 'Liftoff', 'LimitFramerate'))
     return found
 
 
@@ -170,8 +166,6 @@ def apply(log=print):
             saved[str(path)] = (name, key, old)
             changed.append(name)
             note = (' Restart %s so it takes effect.' % name) if running(process) else ''
-            if key == 'LimitFramerate':
-                note += ' (Liftoff: set its frame limit slider to 100 once in the game.)'
             log('%s: frame limit %d fps for the goggles while this app runs (yours: %s).%s'
                 % (name, GOGGLES_FPS, old, note))
     if saved:

@@ -66,10 +66,10 @@ def test_all_sims_capped_and_restored(tmp_path, monkeypatch):
     monkeypatch.setenv('LOCALAPPDATA', str(local))
     monkeypatch.setenv('APPDATA', str(roaming))
     monkeypatch.setattr(simcaps, 'running', lambda p: False)
-    assert sorted(simcaps.apply(log=lambda *_: None)) == ['Liftoff', 'NVIDIA (all games)', 'TRYP FPV', 'The Zone']
+    assert sorted(simcaps.apply(log=lambda *_: None)) == ['NVIDIA (all games)', 'TRYP FPV', 'The Zone']
     assert 'FrameRateLimit=100.000000' in tryp.read_text() and '_frameRateLimitInMenu=144' in tryp.read_text()
     assert 'fps_limit="100"' in zone.read_text()
-    assert '<LimitFramerate>True</LimitFramerate>' in lift.read_text()
+    assert '<LimitFramerate>False</LimitFramerate>' in lift.read_text()      # Liftoff: driver only
     simcaps.restore(log=lambda *_: None)
     assert 'FrameRateLimit=0.000000' in tryp.read_text()
     assert 'fps_limit="unlimited"' in zone.read_text()

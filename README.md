@@ -111,7 +111,7 @@ goggles' decoder about 9-11 ms. What the app does by itself:
 - **Any sim, 100 fps while the app runs.** The goggles show 100 pictures a second; a sim running
   faster judders in them. On an NVIDIA card the driver's "Max Frame Rate" is set to 100 for every
   game while the app runs (Velocidrone, Liftoff, TRYP, The Zone, Uncrashed, DCL, ...), and known
-  sims' own settings files too (Uncrashed, TRYP, DCL, The Zone, Liftoff). **Your own values come
+  sims' own settings files too (Uncrashed, TRYP, DCL, The Zone). **Your own values come
   back when the app closes** (or at its next start if the PC crashed), so flying on the monitor
   stays uncapped. Start (or restart) the sim after the app. `--no-sim-cap` turns this off.
 - **The goggles' screen follows the PC** (display sync): no repeated/skipped frames from drift.
