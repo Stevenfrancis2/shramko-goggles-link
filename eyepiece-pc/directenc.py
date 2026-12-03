@@ -50,7 +50,13 @@ class DirectSource:
         self.codec = codec
         cc = av.CodecContext.create('hevc_nvenc' if codec == 'hevc' else 'h264_nvenc', 'w')
         cc.width, cc.height = WIDTH, HEIGHT
-        cc.pix_fmt = 'bgra'                     # NVENC converts to YUV on the graphics card
+        # nv12: our shader converts on the graphics card (ddacap), ~1 ms less per frame than
+        # bgra, where NVENC converts. Same BT.601 limited-range result and stream labels.
+        self.pix = getattr(self.cap, 'format', 'bgra')
+        cc.pix_fmt = self.pix
+        if self.pix == 'nv12':
+            cc.colorspace = 5                   # BT.470BG (= BT.601), what NVENC writes for bgra
+            cc.color_range = 1                  # limited ("tv")
         cc.time_base = Fraction(1, 1000)        # pts in ms of present time
         cc.framerate = Fraction(fps, 1)
         cc.bit_rate = bitrate
@@ -76,7 +82,7 @@ class DirectSource:
 
     def _open_capture(self, display):
         import ddacap
-        return ddacap.DDACapture(display, fit=(WIDTH, HEIGHT))
+        return ddacap.DDACapture(display, fit=(WIDTH, HEIGHT), nv12=True)
 
     def request_key(self):
         """The goggles' decoder waits for a keyframe: make the next frame one (any thread)."""
@@ -100,9 +106,15 @@ class DirectSource:
         last_key = -10 ** 9
         try:
             while not stop.is_set():
-                frame = av.VideoFrame(WIDTH, HEIGHT, 'bgra')
-                plane = frame.planes[0]
-                got = self.cap.grab(timeout_ms=100, into=(plane.buffer_ptr, plane.line_size))
+                if getattr(self.cap, 'format', 'bgra') != self.pix:
+                    raise OSError('screen grab format changed (%s)' % self.cap.format)  # new session
+                frame = av.VideoFrame(WIDTH, HEIGHT, self.pix)
+                if self.pix == 'nv12':
+                    p0, p1 = frame.planes[0], frame.planes[1]
+                    into = ((p0.buffer_ptr, p0.line_size), (p1.buffer_ptr, p1.line_size))
+                else:
+                    into = (frame.planes[0].buffer_ptr, frame.planes[0].line_size)
+                got = self.cap.grab(timeout_ms=100, into=into)
                 if got is None:
                     continue
                 t_present = got[1]

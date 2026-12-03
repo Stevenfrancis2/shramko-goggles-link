@@ -237,7 +237,7 @@ class _LanczosScaler:
         self.src, self.dst = ctypes.c_void_p(), ctypes.c_void_p()
         td = D3D11_TEXTURE2D_DESC(sw, sh, 1, 1, 87, 1, 0, 0, 0x08, 0, 0)      # SRV
         _hr(_call(device, 5, HRESULT, ctypes.byref(td), None, ctypes.byref(self.src)), 'CreateTexture2D src')
-        td = D3D11_TEXTURE2D_DESC(ow, oh, 1, 1, 28, 1, 0, 0, 0x80, 0, 0)      # UAV
+        td = D3D11_TEXTURE2D_DESC(ow, oh, 1, 1, 28, 1, 0, 0, 0x88, 0, 0)      # UAV | SRV
         _hr(_call(device, 5, HRESULT, ctypes.byref(td), None, ctypes.byref(self.dst)), 'CreateTexture2D dst')
         self.srv, self.uav = ctypes.c_void_p(), ctypes.c_void_p()
         _hr(_call(device, 7, HRESULT, self.src, None, ctypes.byref(self.srv)), 'CreateShaderResourceView')
@@ -262,6 +262,104 @@ class _LanczosScaler:
             _release(p)
 
 
+_NV12_HLSL = r"""
+Texture2D<float4> src : register(t0);
+RWTexture2D<unorm float> ty : register(u0);
+RWTexture2D<unorm float2> tuv : register(u1);
+float3 rgb(uint2 p) {
+    float4 c = src.Load(int3(p, 0));
+    return SWAP ? c.bgr : c.rgb;
+}
+float luma(float3 c) { return (16.0 + 65.481 * c.r + 128.553 * c.g + 24.966 * c.b) / 255.0; }
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= W / 2 || id.y >= H / 2) return;
+    uint2 p = id.xy * 2;
+    float3 a = rgb(p), b = rgb(p + uint2(1, 0)), c = rgb(p + uint2(0, 1)), d = rgb(p + uint2(1, 1));
+    ty[p] = luma(a);
+    ty[p + uint2(1, 0)] = luma(b);
+    ty[p + uint2(0, 1)] = luma(c);
+    ty[p + uint2(1, 1)] = luma(d);
+    float3 m = (a + b + c + d) * 0.25;
+    tuv[id.xy] = float2((128.0 - 37.797 * m.r - 74.203 * m.g + 112.0 * m.b) / 255.0,
+                        (128.0 + 112.0 * m.r - 93.786 * m.g - 18.214 * m.b) / 255.0);
+}
+"""
+
+
+class _NV12:
+    """GPU colour conversion to NV12 (the encoder's own format), BT.601 limited range: the same
+    numbers NVENC produces from BGRA input (measured), so colours don't change. Halves the
+    readback (3 MB instead of 8) and saves the encoder its conversion: ~1 ms per frame.
+    Input: `tex` (a texture with a shader view: the Lanczos output, BGRA bytes in RGBA8), or the
+    monitor picture itself (`tex` None: copied into our own texture each frame)."""
+
+    def __init__(self, device, ctx, w, h, tex=None):
+        self.ctx, self.w, self.h = ctx, w, h
+        blob = _compile_cs(_NV12_HLSL, dict(W=w, H=h, SWAP=1 if tex is not None else 0))
+        self.cs = ctypes.c_void_p()
+        try:
+            _hr(_call(device, 18, HRESULT, ctypes.c_void_p(_call(blob, 3, ctypes.c_void_p)),
+                      ctypes.c_void_p(_call(blob, 4, ctypes.c_size_t)), None, ctypes.byref(self.cs)),
+                'CreateComputeShader nv12')
+        finally:
+            _release(blob)
+        self.copy = ctypes.c_void_p()
+        if tex is None:                                 # own copy of the monitor picture
+            td = D3D11_TEXTURE2D_DESC(w, h, 1, 1, 87, 1, 0, 0, 0x08, 0, 0)
+            _hr(_call(device, 5, HRESULT, ctypes.byref(td), None, ctypes.byref(self.copy)), 'nv12 copy')
+            tex = self.copy
+        self.y, self.uv, self.sy, self.suv = (ctypes.c_void_p() for _ in range(4))
+        for t, (tw, th, fmt, bind, usage, cpu) in ((self.y, (w, h, 61, 0x80, 0, 0)),
+                                                   (self.uv, (w // 2, h // 2, 49, 0x80, 0, 0)),
+                                                   (self.sy, (w, h, 61, 0, 3, 0x20000)),
+                                                   (self.suv, (w // 2, h // 2, 49, 0, 3, 0x20000))):
+            td = D3D11_TEXTURE2D_DESC(tw, th, 1, 1, fmt, 1, 0, usage, bind, cpu, 0)
+            _hr(_call(device, 5, HRESULT, ctypes.byref(td), None, ctypes.byref(t)), 'nv12 texture')
+        self.srv, self.uy, self.uuv = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        _hr(_call(device, 7, HRESULT, tex, None, ctypes.byref(self.srv)), 'nv12 SRV')
+        _hr(_call(device, 8, HRESULT, self.y, None, ctypes.byref(self.uy)), 'nv12 UAV y')
+        _hr(_call(device, 8, HRESULT, self.uv, None, ctypes.byref(self.uuv)), 'nv12 UAV uv')
+        self._srvs = (ctypes.c_void_p * 1)(self.srv.value)
+        self._uavs = (ctypes.c_void_p * 2)(self.uy.value, self.uuv.value)
+        self._none = (ctypes.c_void_p * 2)(None, None)
+        self._counts = (ctypes.c_uint * 2)(0xFFFFFFFF, 0xFFFFFFFF)
+
+    def run(self, monitor_tex=None):
+        """Convert (the monitor picture `monitor_tex` when built without `tex`) and queue the
+        copies to the CPU-readable textures."""
+        c = self.ctx
+        if self.copy.value:
+            _call(c, 47, None, self.copy, monitor_tex)                          # CopyResource
+        _call(c, 69, None, self.cs, None, 0)                                    # CSSetShader
+        _call(c, 67, None, 0, 1, self._srvs)                                    # CSSetShaderResources
+        _call(c, 68, None, 0, 2, self._uavs, self._counts)                      # CSSetUnorderedAccessViews
+        _call(c, 41, None, (self.w // 2 + 7) // 8, (self.h // 2 + 7) // 8, 1)  # Dispatch
+        _call(c, 68, None, 0, 2, self._none, self._counts)
+        _call(c, 67, None, 0, 1, self._none)
+        _call(c, 47, None, self.sy, self.y)
+        _call(c, 47, None, self.suv, self.uv)
+
+    def read(self, into):
+        """Copy the converted picture into ((y address, y linesize), (uv address, uv linesize))."""
+        for stg, (dst, line), row, rows in ((self.sy, into[0], self.w, self.h),
+                                            (self.suv, into[1], self.w, self.h // 2)):
+            m = D3D11_MAPPED_SUBRESOURCE()
+            _hr(_call(self.ctx, 14, HRESULT, stg, 0, 1, 0, ctypes.byref(m)), 'Map nv12')
+            try:
+                if line == m.RowPitch:
+                    ctypes.memmove(dst, m.pData, row * rows)
+                else:
+                    for y in range(rows):
+                        ctypes.memmove(dst + y * line, m.pData + y * m.RowPitch, row)
+            finally:
+                _call(self.ctx, 15, None, stg, 0)
+
+    def close(self):
+        for p in (self.uuv, self.uy, self.srv, self.suv, self.sy, self.uv, self.y, self.copy, self.cs):
+            _release(p)
+
+
 def make_scaler(device, ctx, sw, sh, ow, oh, kind=None):
     """kind: 'lanczos3' (default, sharpest without aliasing), 'lanczos' (2 lobes) or 'vp' (video processor).
     SHRAMKO_SCALER overrides. Falls back to the video processor if the shader can't be made."""
@@ -276,10 +374,12 @@ def make_scaler(device, ctx, sw, sh, ow, oh, kind=None):
 
 
 class DDACapture:
-    def __init__(self, output_idx=0, fit=None):
+    def __init__(self, output_idx=0, fit=None, nv12=False):
         self.output_idx = output_idx
         self.fit = fit
+        self.want_nv12 = nv12
         self.scaler = None
+        self.nv12 = None
         self.dupl = ctypes.c_void_p()
         self.staging = ctypes.c_void_p()
         self._held = False
@@ -335,6 +435,13 @@ class DDACapture:
         if scale:
             self.scaler = make_scaler(self.device, self.ctx, self.width, self.height, *self.fit)
             self.width, self.height = self.fit
+        if self.want_nv12 and not isinstance(self.scaler, _Scaler):
+            try:
+                self.nv12 = _NV12(self.device, self.ctx, self.width, self.height,
+                                  self.scaler.dst if self.scaler else None)
+            except OSError:
+                self.nv12 = None                        # BGRA as before
+        self.format = 'nv12' if self.nv12 else 'bgra'
         fmt = self.scaler.dst_format if self.scaler else 87   # bytes are BGRA either way
         td = D3D11_TEXTURE2D_DESC(self.width, self.height, 1, 1, fmt, 1, 0, 3, 0, 0x20000, 0)
         _hr(_call(self.device, 5, HRESULT, ctypes.byref(td), None, ctypes.byref(self.staging)),
@@ -348,6 +455,9 @@ class DDACapture:
         if self._held:
             _call(self.dupl, 14, HRESULT)
             self._held = False
+        if self.nv12:
+            self.nv12.close()
+            self.nv12 = None
         if self.scaler:
             self.scaler.close()
             self.scaler = None
@@ -372,7 +482,8 @@ class DDACapture:
         """Wait for the next new picture. Returns (bgra ndarray, present time in perf_counter
         seconds) or None if the screen did not change within timeout_ms.
         into=(address, linesize): copy the picture straight there instead (one memory copy);
-        the first element of the result is then None."""
+        the first element of the result is then None. With nv12 (self.format == 'nv12'):
+        into=((y address, linesize), (uv address, linesize)), required."""
         if getattr(self, '_broken', False):                                 # capture lost: retry
             import time
             time.sleep(timeout_ms / 1000)
@@ -405,6 +516,9 @@ class DDACapture:
         try:
             if self.scaler:
                 self.scaler.run(tex)
+            if self.nv12:
+                self.nv12.run(None if self.scaler else tex)
+            elif self.scaler:
                 _call(self.ctx, 47, None, self.staging, self.scaler.dst)        # CopyResource
             else:
                 _call(self.ctx, 47, None, self.staging, tex)                    # CopyResource
@@ -414,6 +528,13 @@ class DDACapture:
             self.reopen()
             return None
         _release(tex)
+        if self.nv12:
+            try:
+                self.nv12.read(into)
+            finally:
+                _call(self.dupl, 14, HRESULT)                               # ReleaseFrame
+                self._held = False
+            return None, self.info.LastPresentTime / self.qpc_freq.value
         m = D3D11_MAPPED_SUBRESOURCE()
         _hr(_call(self.ctx, 14, HRESULT, self.staging, 0, 1, 0, ctypes.byref(m)), 'Map')
         try:

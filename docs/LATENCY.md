@@ -300,6 +300,13 @@ over the whole session: 291.
     Now it says so (`EP_KEYREQ` 0x86, at most 5/s while it waits) and the PC makes the next frame
     a keyframe; regular keyframes then come every 10 s only. A bridge that never asks keeps the
     1 s keyframes. Recovery after an overflow: next frame instead of up to 1 s.
+31. **NV12 on the graphics card: about 1 ms less per frame.** NVENC fed BGRA converts to YUV
+    itself; measured on solid colours it is BT.601 limited range (red -> Y 81, U 90, V 240),
+    stream labelled bt470bg/tv. A compute shader now does the same maths (2x2 chroma average)
+    after the scaler or on the 1080p picture, and NV12 goes to the encoder. Synthetic 1080p
+    frames: readback 0.67 -> 0.32 ms (8 -> 3 MB), encode 2.11 -> 1.46 ms (p50). Colours equal to
+    NVENC's within 1 code value on both paths (tests/test_nv12.py), labels unchanged. If the
+    shader can't be made, BGRA as before.
 
 ## `--low-latency` (what it picks)
 
