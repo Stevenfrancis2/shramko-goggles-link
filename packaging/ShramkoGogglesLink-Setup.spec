@@ -9,7 +9,7 @@
 # Programs bundled next to the launcher (run as separate processes, not linked):
 #   SHRAMKO_FFMPEG   ffmpeg.exe with h264_nvenc + ddagrab (a GPL build)
 #   SHRAMKO_ADB_DIR  Android platform-tools folder with adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll
-# goggles-mods/dist comes from goggles-mods/build.sh (unmodified natartos PR #5 sources, see THIRD_PARTY.md).
+# goggles-mods/dist comes from goggles-mods/build.sh (natartos PR #5 sources; the bridge is vendored in goggles-mods/bridge with display sync added, see THIRD_PARTY.md).
 import os
 import re
 from PyInstaller.utils.hooks import collect_submodules

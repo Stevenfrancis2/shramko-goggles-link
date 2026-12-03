@@ -13,4 +13,6 @@
 
 Из-за GPL-3.0 и AGPL-3.0 зависимостей этот репозиторий — **AGPL-3.0-or-later**. Код для очков, собранный из исходников natartos/Eyepiece, остаётся AGPL; атрибуция toolya сохраняется по их NOTICE.
 
+SteFPV fork: the Eyepiece bridge (zuim, AGPL-3.0) is vendored in `goggles-mods/bridge/` with display sync added (`genlock.inc`, changes in `dispout.c`). Same licence, original credits kept.
+
 Не связано с DJI.
