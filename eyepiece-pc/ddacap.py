@@ -242,7 +242,17 @@ class _LanczosScaler:
         self.srv, self.uav = ctypes.c_void_p(), ctypes.c_void_p()
         _hr(_call(device, 7, HRESULT, self.src, None, ctypes.byref(self.srv)), 'CreateShaderResourceView')
         _hr(_call(device, 8, HRESULT, self.dst, None, ctypes.byref(self.uav)), 'CreateUnorderedAccessView')
-        self._srvs = (ctypes.c_void_p * 1)(self.srv.value)
+        self.ctex, self.csrv, self.cb = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        td = D3D11_TEXTURE2D_DESC(CURSOR_MAX, CURSOR_MAX, 1, 1, 87, 1, 0, 0, 0x08, 0, 0)
+        _hr(_call(device, 5, HRESULT, ctypes.byref(td), None, ctypes.byref(self.ctex)), 'cursor texture')
+        _hr(_call(device, 7, HRESULT, self.ctex, None, ctypes.byref(self.csrv)), 'cursor SRV')
+        bd = (ctypes.c_uint * 6)(ctypes.sizeof(_CursorCB), 0, 4, 0, 0, 0)    # D3D11_BUFFER_DESC
+        _hr(_call(device, 3, HRESULT, bd, None, ctypes.byref(self.cb)), 'cursor cbuffer')
+        self._cbs = (ctypes.c_void_p * 1)(self.cb.value)
+        self.cur = _CursorCB()
+        self.cur.cp[:] = [0.0, 0.0, 1.0, 1.0]
+        self._cur_dirty = True
+        self._srvs = (ctypes.c_void_p * 2)(self.srv.value, self.csrv.value)
         self._uavs = (ctypes.c_void_p * 1)(self.uav.value)
         self._none = (ctypes.c_void_p * 1)(None)
         self._counts = (ctypes.c_uint * 1)(0xFFFFFFFF)
@@ -264,11 +274,22 @@ class _LanczosScaler:
 
 _NV12_HLSL = r"""
 Texture2D<float4> src : register(t0);
+Texture2D<float4> curs : register(t1);
 RWTexture2D<unorm float> ty : register(u0);
 RWTexture2D<unorm float2> tuv : register(u1);
+cbuffer C : register(b0) { float4 cp; int4 ci; };   // cp: picture offset, source px per output px
+                                                    // ci: pointer top-left (source px), w, h (0: hidden)
 float3 rgb(uint2 p) {
     float4 c = src.Load(int3(p, 0));
-    return SWAP ? c.bgr : c.rgb;
+    float3 o = SWAP ? c.bgr : c.rgb;
+    if (ci.z > 0) {                                 // mouse pointer, drawn like Windows draws it
+        int2 k = int2(floor((float2(p) + 0.5 - cp.xy) * cp.zw)) - ci.xy;
+        if (k.x >= 0 && k.y >= 0 && k.x < ci.z && k.y < ci.w) {
+            float4 m = curs.Load(int3(k, 0));
+            o = lerp(o, m.rgb, m.a);
+        }
+    }
+    return o;
 }
 float luma(float3 c) { return (16.0 + 65.481 * c.r + 128.553 * c.g + 24.966 * c.b) / 255.0; }
 [numthreads(8, 8, 1)]
@@ -285,6 +306,48 @@ void main(uint3 id : SV_DispatchThreadID) {
                         (128.0 + 112.0 * m.r - 93.786 * m.g - 18.214 * m.b) / 255.0);
 }
 """
+
+CURSOR_MAX = 256
+
+
+class DXGI_OUTDUPL_POINTER_SHAPE_INFO(ctypes.Structure):
+    _fields_ = [('Type', ctypes.c_uint), ('Width', ctypes.c_uint), ('Height', ctypes.c_uint),
+                ('Pitch', ctypes.c_uint), ('HotSpotX', ctypes.c_long), ('HotSpotY', ctypes.c_long)]
+
+
+class _CursorCB(ctypes.Structure):
+    _fields_ = [('cp', ctypes.c_float * 4), ('ci', ctypes.c_int * 4)]
+
+
+def pointer_to_bgra(kind, w, h, pitch, buf):
+    """Windows pointer shape -> (h, w, 4) BGRA with straight alpha.
+    kind 1 monochrome (AND mask over XOR mask, 1 bit each), 2 colour (BGRA),
+    4 masked colour (alpha 0: draw the colour, 0xFF: XOR with the screen).
+    XOR / invert pixels can't be done exactly here: they are drawn black (or their colour)."""
+    data = np.frombuffer(bytes(buf), np.uint8)
+    if kind == 1:
+        h //= 2
+        bits = np.unpackbits(data[:pitch * h * 2].reshape(h * 2, pitch), axis=1)[:, :w]
+        a_m, x_m = bits[:h], bits[h:]
+        out = np.zeros((h, w, 4), np.uint8)
+        white = (a_m == 0) & (x_m == 1)
+        black = (a_m == 0) & (x_m == 0)
+        inv = (a_m == 1) & (x_m == 1)
+        out[white] = (255, 255, 255, 255)
+        out[black | inv] = (0, 0, 0, 255)
+        return out
+    px = data[:pitch * h].reshape(h, pitch)[:, :w * 4].reshape(h, w, 4).copy()
+    if kind == 2:
+        return px
+    # masked colour
+    xor = px[:, :, 3] == 0xFF
+    out = px.copy()
+    out[:, :, 3] = 255
+    blank = xor & (px[:, :, :3].max(axis=2) == 0)            # XOR with 0: screen unchanged
+    out[blank] = 0
+    inv = xor & (px[:, :, :3].min(axis=2) == 255)            # XOR with white: invert -> black
+    out[inv] = (0, 0, 0, 255)
+    return out
 
 
 class _NV12:
@@ -320,23 +383,67 @@ class _NV12:
         _hr(_call(device, 7, HRESULT, tex, None, ctypes.byref(self.srv)), 'nv12 SRV')
         _hr(_call(device, 8, HRESULT, self.y, None, ctypes.byref(self.uy)), 'nv12 UAV y')
         _hr(_call(device, 8, HRESULT, self.uv, None, ctypes.byref(self.uuv)), 'nv12 UAV uv')
-        self._srvs = (ctypes.c_void_p * 1)(self.srv.value)
+        self.ctex, self.csrv, self.cb = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        td = D3D11_TEXTURE2D_DESC(CURSOR_MAX, CURSOR_MAX, 1, 1, 87, 1, 0, 0, 0x08, 0, 0)
+        _hr(_call(device, 5, HRESULT, ctypes.byref(td), None, ctypes.byref(self.ctex)), 'cursor texture')
+        _hr(_call(device, 7, HRESULT, self.ctex, None, ctypes.byref(self.csrv)), 'cursor SRV')
+        bd = (ctypes.c_uint * 6)(ctypes.sizeof(_CursorCB), 0, 4, 0, 0, 0)    # D3D11_BUFFER_DESC
+        _hr(_call(device, 3, HRESULT, bd, None, ctypes.byref(self.cb)), 'cursor cbuffer')
+        self._cbs = (ctypes.c_void_p * 1)(self.cb.value)
+        self.cur = _CursorCB()
+        self.cur.cp[:] = [0.0, 0.0, 1.0, 1.0]
+        self._cur_dirty = True
+        self._srvs = (ctypes.c_void_p * 2)(self.srv.value, self.csrv.value)
         self._uavs = (ctypes.c_void_p * 2)(self.uy.value, self.uuv.value)
         self._none = (ctypes.c_void_p * 2)(None, None)
         self._counts = (ctypes.c_uint * 2)(0xFFFFFFFF, 0xFFFFFFFF)
 
-    def run(self, monitor_tex=None):
+    def set_mapping(self, off_x, off_y, inv_x, inv_y):
+        """Output pixel -> source (monitor) pixel: src = (out - off) * inv."""
+        self.cur.cp[:] = [off_x, off_y, inv_x, inv_y]
+        self._cur_dirty = True
+
+    def set_pointer(self, x, y, visible, size=None):
+        """Pointer top-left in monitor pixels; size (w, h) after a new shape."""
+        w, h = size if size else (self.cur.ci[2] or self._shape[0], self.cur.ci[3] or self._shape[1])
+        if not visible:
+            w = h = 0
+        new = [int(x), int(y), int(w), int(h)]
+        if list(self.cur.ci) != new:
+            self.cur.ci[:] = new
+            self._cur_dirty = True
+
+    _shape = (0, 0)
+
+    def set_shape(self, bgra):
+        """New pointer picture: (h, w, 4) BGRA with alpha, up to CURSOR_MAX square."""
+        h, w = min(bgra.shape[0], CURSOR_MAX), min(bgra.shape[1], CURSOR_MAX)
+        buf = np.zeros((CURSOR_MAX, CURSOR_MAX, 4), np.uint8)
+        buf[:h, :w] = bgra[:h, :w]
+        _call(self.ctx, 48, None, self.ctex, 0, None, buf.ctypes.data_as(ctypes.c_void_p),
+              CURSOR_MAX * 4, 0)                                            # UpdateSubresource
+        self._shape = (w, h)
+        if self.cur.ci[2]:
+            self.cur.ci[2], self.cur.ci[3] = w, h
+            self._cur_dirty = True
+
+    def run(self, monitor_tex=None, fresh=True):
         """Convert (the monitor picture `monitor_tex` when built without `tex`) and queue the
-        copies to the CPU-readable textures."""
+        copies to the CPU-readable textures. fresh=False: same picture as last time (only the
+        pointer moved), so the copy is skipped."""
         c = self.ctx
-        if self.copy.value:
+        if self.copy.value and fresh:
             _call(c, 47, None, self.copy, monitor_tex)                          # CopyResource
+        if self._cur_dirty:
+            _call(c, 48, None, self.cb, 0, None, ctypes.byref(self.cur), 0, 0)
+            self._cur_dirty = False
         _call(c, 69, None, self.cs, None, 0)                                    # CSSetShader
-        _call(c, 67, None, 0, 1, self._srvs)                                    # CSSetShaderResources
+        _call(c, 71, None, 0, 1, self._cbs)                                     # CSSetConstantBuffers
+        _call(c, 67, None, 0, 2, self._srvs)                                    # CSSetShaderResources
         _call(c, 68, None, 0, 2, self._uavs, self._counts)                      # CSSetUnorderedAccessViews
         _call(c, 41, None, (self.w // 2 + 7) // 8, (self.h // 2 + 7) // 8, 1)  # Dispatch
         _call(c, 68, None, 0, 2, self._none, self._counts)
-        _call(c, 67, None, 0, 1, self._none)
+        _call(c, 67, None, 0, 2, self._none)
         _call(c, 47, None, self.sy, self.y)
         _call(c, 47, None, self.suv, self.uv)
 
@@ -356,7 +463,8 @@ class _NV12:
                 _call(self.ctx, 15, None, stg, 0)
 
     def close(self):
-        for p in (self.uuv, self.uy, self.srv, self.suv, self.sy, self.uv, self.y, self.copy, self.cs):
+        for p in (self.cb, self.csrv, self.ctex,
+                  self.uuv, self.uy, self.srv, self.suv, self.sy, self.uv, self.y, self.copy, self.cs):
             _release(p)
 
 
@@ -441,6 +549,11 @@ class DDACapture:
                                   self.scaler.dst if self.scaler else None)
             except OSError:
                 self.nv12 = None                        # BGRA as before
+        if self.nv12 and self.scaler:
+            l, t, r, b = fit_rect(self.src_width, self.src_height, self.width, self.height)
+            self.nv12.set_mapping(l, t, self.src_width / (r - l), self.src_height / (b - t))
+        self._have_frame = False
+        self._shape_buf = ctypes.create_string_buffer(CURSOR_MAX * CURSOR_MAX * 4 * 2)
         self.format = 'nv12' if self.nv12 else 'bgra'
         fmt = self.scaler.dst_format if self.scaler else 87   # bytes are BGRA either way
         td = D3D11_TEXTURE2D_DESC(self.width, self.height, 1, 1, fmt, 1, 0, 3, 0, 0x20000, 0)
@@ -478,6 +591,31 @@ class DDACapture:
                 _release(p)
         return not self._broken
 
+    def _pointer(self):
+        """Take the mouse pointer's position / shape from this frame (Windows hands it over apart
+        from the picture). True if what the goggles should show changed."""
+        info, changed = self.info, False
+        if info.PointerShapeBufferSize:
+            si, need = DXGI_OUTDUPL_POINTER_SHAPE_INFO(), ctypes.c_uint()
+            n = min(info.PointerShapeBufferSize, len(self._shape_buf))
+            if _call(self.dupl, 11, HRESULT, n, self._shape_buf, ctypes.byref(need),
+                     ctypes.byref(si)) >= 0 and si.Width and si.Height:
+                try:
+                    bgra = pointer_to_bgra(si.Type, si.Width, si.Height, si.Pitch,
+                                           self._shape_buf.raw[:si.Pitch * si.Height])
+                    self.nv12.set_shape(bgra)
+                    self._pshape = bgra.shape[1], bgra.shape[0]
+                    changed = True
+                except (ValueError, OSError):
+                    pass
+        if info.LastMouseUpdateTime:
+            size = getattr(self, '_pshape', None)
+            if size:
+                before = list(self.nv12.cur.ci)
+                self.nv12.set_pointer(info.PointerX, info.PointerY, info.PointerVisible, size)
+                changed = changed or list(self.nv12.cur.ci) != before
+        return changed
+
     def grab(self, timeout_ms=50, into=None):
         """Wait for the next new picture. Returns (bgra ndarray, present time in perf_counter
         seconds) or None if the screen did not change within timeout_ms.
@@ -507,9 +645,24 @@ class DDACapture:
         self.stats['acquired'] += 1
         if self.info.AccumulatedFrames > 1:
             self.stats['missed'] += self.info.AccumulatedFrames - 1
+        moved = self.nv12 is not None and self._pointer()
         if self.info.LastPresentTime == 0:                                  # only the mouse moved
             _release(res)
-            return None
+            if not (moved and self._have_frame):
+                return None
+            try:                                                            # redraw the last picture
+                self.nv12.run(None, fresh=False)                            # with the pointer moved
+                self.nv12.read(into)
+            except OSError:
+                self.stats['reopens'] = self.stats.get('reopens', 0) + 1
+                self.reopen()
+                return None
+            finally:
+                if self._held:
+                    _call(self.dupl, 14, HRESULT)
+                    self._held = False
+            self.stats['pointer_frames'] = self.stats.get('pointer_frames', 0) + 1
+            return None, self.info.LastMouseUpdateTime / self.qpc_freq.value
         tex = ctypes.c_void_p()
         _hr(_call(res, 0, HRESULT, ctypes.byref(IID_ID3D11Texture2D), ctypes.byref(tex)), 'Texture2D')
         _release(res)
@@ -529,6 +682,7 @@ class DDACapture:
             return None
         _release(tex)
         if self.nv12:
+            self._have_frame = True
             try:
                 self.nv12.read(into)
             finally:

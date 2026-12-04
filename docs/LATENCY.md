@@ -321,3 +321,13 @@ Encoder output to goggles decode, ms p50/p95/p99, moving picture on monitor 2 (r
 **8.3 / 9.5 / 10.8**, 0 drops. Plus 6 ms on the goggles' display (finding 15).
 Original pipeline on the same picture (row 12b): 18.2 / 29.9 / 43.3, with frames arriving in bursts.
 Not the default yet: it becomes the default after a racing-sim session and the camera test.
+
+## 32. Mouse pointer in the direct (NV12) path — 1.5.1
+
+Desktop Duplication hands over the pointer apart from the picture, so 1.5.0's direct path
+showed no mouse in the goggles. Now the pointer shape (GetFramePointerShape; monochrome, colour
+and masked-colour types converted to BGRA+alpha) goes into a 256x256 texture, and the NV12 shader
+blends it in at its monitor position (mapped through the scaler's fit rectangle). A mouse move on
+a still screen re-runs only the shader on the last picture (no new copy), so the pointer moves
+smoothly even on menus. Cost: one texture lookup per pixel inside a small rectangle, unmeasurable.
+Tests: tests/test_pointer.py (shape formats, position on the 1080p and the 4K path, move, hide).
