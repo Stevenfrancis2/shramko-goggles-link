@@ -331,3 +331,11 @@ blends it in at its monitor position (mapped through the scaler's fit rectangle)
 a still screen re-runs only the shader on the last picture (no new copy), so the pointer moves
 smoothly even on menus. Cost: one texture lookup per pixel inside a small rectangle, unmeasurable.
 Tests: tests/test_pointer.py (shape formats, position on the 1080p and the 4K path, move, hide).
+
+## 33. Goggles get their own screen back when the PC app closes — 1.5.2
+
+Closing the PC app left the bridge running on the goggles (waiting screen on VIDEO0, DJI's GUI
+hidden), so DJI's screen and Real View (double-tap) stayed blocked until a reboot. Now the bridge
+starts with `-X 30` (quits after 30 s with no PC connected; tested on the goggles with -X 8: exits,
+log "no PC for 8 s") and the app sends it SIGTERM on exit (window closed too). Real View *while*
+streaming is separate: still covered by the bridge, being investigated.

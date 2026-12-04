@@ -25,7 +25,7 @@ import sys
 import time
 from pathlib import Path
 
-__version__ = '1.5.1'
+__version__ = '1.5.2'
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / 'orchestrator'))
@@ -669,6 +669,15 @@ def main():
             raise Fatal('Setting up the receiver in the goggles failed: %s\n'
                         '  Switch the goggles off and on, connect them again and run this program again.\n'
                         '  If it repeats, send us the report file named below - it has the firmware version.' % e)
+        if rounds == 1:                      # app closed: goggles back to DJI's own screen
+            try:
+                import simcaps                  # its exit hooks also run when the window is closed
+                if os.name != 'nt' or '--no-sim-cap' in argv:
+                    import atexit
+                    atexit.register(simcaps._run_extra)
+                simcaps.also_on_exit(lambda a=adb: deploy.stop_bridge(a))
+            except Exception as e:  # noqa: BLE001
+                log_only('bridge stop on exit not set up: %s' % e)
         say('Receiver is running. Starting the picture...')
         try:
             eyepiece_pc.run(args, log=say)

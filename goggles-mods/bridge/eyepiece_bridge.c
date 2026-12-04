@@ -36,6 +36,7 @@ static int  opt_port = EP_PORT;
 static int  opt_fb_w = 1920, opt_fb_h = 1080;
 static int  opt_dec_threads = 4, opt_cvt_threads = 4, opt_fast = 0;
 static int  opt_video = 1, opt_headtrack = 1, opt_back = 0, opt_once = 0, opt_mcu_stop = 0;
+static int  opt_idle_exit = 0;         /* -X N: exit after N s without a PC (0: never) */
 static int  opt_any_addr = 0, opt_null_dec = 0;
 /* default: VC8000D + zero-copy scan-out on both eyes (measured on device: 60 fps,
  * decode 2.7 ms); falls back to software decode if it fails to open.     */
@@ -603,6 +604,7 @@ static void usage(const char *a0) {
         "  -Z          only send the MCU head-attitude stop, then exit (recovery)\n"
         "  -b          exit on Back key (menu launches)\n"
         "  -1          exit after the first client disconnects\n"
+        "  -X N        exit after N s with no PC connected (DJI screen and Real View come back)\n"
         "  -D sw|hw    decoder: hw = VC8000D via /dev/vdec0 (default), sw = device libavcodec\n"
         "              (-D sw / -D hw both imply -O fb unless -O plane is given after them)\n"
         "  -F N        hw: number of frame buffers (default 12)\n"
@@ -655,7 +657,7 @@ static int take_over(void) {
 
 int main(int argc, char **argv) {
     int o;
-    while ((o = getopt(argc, argv, "p:As:t:c:fVHb1ND:F:S:L:O:TMQ:l:Zh")) != -1) {
+    while ((o = getopt(argc, argv, "p:As:t:c:fVHb1X:ND:F:S:L:O:TMQ:l:Zh")) != -1) {
         switch (o) {
         case 'p': opt_port = atoi(optarg); break;
         case 'A': opt_any_addr = 1; break;
@@ -667,6 +669,7 @@ int main(int argc, char **argv) {
         case 'H': opt_headtrack = 0; break;
         case 'b': opt_back = 1; break;
         case '1': opt_once = 1; break;
+        case 'X': opt_idle_exit = atoi(optarg); break;
         case 'N': opt_null_dec = 1; break;
         case 'D': opt_hw = !strcmp(optarg, "hw"); opt_direct = 0; break;
         case 'F': opt_hw_frames = atoi(optarg); break;
@@ -773,6 +776,14 @@ int main(int argc, char **argv) {
     }
 
     while (!g_exit) {
+        if (opt_idle_exit > 0) {
+            /* no PC for a while (app closed, cable out, PC asleep): give the goggles back,
+             * so DJI's own screen and Real View work again. The PC deploys us anew. */
+            struct pollfd lp = { .fd = ls, .events = POLLIN };
+            int r = poll(&lp, 1, opt_idle_exit * 1000);
+            if (r < 0 && errno == EINTR) continue;
+            if (r == 0) { vlog("no PC for %d s → exiting, DJI screen back", opt_idle_exit); break; }
+        }
         int fd = accept(ls, NULL, NULL);
         if (fd < 0) {
             if (errno == EINTR) continue;

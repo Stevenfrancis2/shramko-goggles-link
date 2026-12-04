@@ -34,6 +34,7 @@ SELINUX_ADDRS = ['0x17b6648', '0x17e6888']
 EP_PORT = 42420
 MODS = ['hook_overlay.so', 'hook_menu.so', 'mod_zuim_eyepiece.so']
 BRIDGE_REMOTE = '/vendor/natartos/apps/eyepiece/eyepiece_bridge'
+IDLE_EXIT = 30
 
 
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -226,7 +227,9 @@ def bridge_command(bridge_args='', disp_ts=''):
         raise ValueError('bridge_args may only contain plain flags')
     env = 'EYEPIECE_DISP_TS=%s ' % disp_ts if disp_ts and disp_ts != 'keep' else ''
     extra = (bridge_args.strip() + ' ') if bridge_args.strip() else ''
-    return '%sexec %s %s-l /data/local/tmp/eyepiece.log' % (env, BRIDGE_REMOTE, extra)
+    # -X: with no PC for IDLE_EXIT s (app closed, cable out) the bridge quits and DJI's own screen,
+    # Real View included, comes back
+    return '%sexec %s -X %d %s-l /data/local/tmp/eyepiece.log' % (env, BRIDGE_REMOTE, IDLE_EXIT, extra)
 
 
 def deploy(adb, log=print, bridge_args='', disp_ts=''):
@@ -273,6 +276,14 @@ def deploy(adb, log=print, bridge_args='', disp_ts=''):
         raise SystemExit('bridge not listening on %d; see adb shell cat /data/local/tmp/eyepiece.log' % EP_PORT)
     adb.forward(EP_PORT)
     log('      bridge listening on %d, port forwarded' % EP_PORT)
+
+
+def stop_bridge(adb):
+    """Ask the bridge to quit (SIGTERM: it hands the screen back to DJI's own UI)."""
+    try:
+        adb.shell('busybox pkill eyepiece_bridge 2>/dev/null')
+    except Exception:  # noqa: BLE001 - best effort on the way out
+        pass
 
 
 def main():
