@@ -339,3 +339,16 @@ hidden), so DJI's screen and Real View (double-tap) stayed blocked until a reboo
 starts with `-X 30` (quits after 30 s with no PC connected; tested on the goggles with -X 8: exits,
 log "no PC for 8 s") and the app sends it SIGTERM on exit (window closed too). Real View *while*
 streaming is separate: still covered by the bridge, being investigated.
+
+## 34. A sim left open when the app closes gets its own frame limit back — 1.5.3
+
+Seen live: Uncrashed was still open when the app closed. restore() wrote the pilot's
+FrameRateLimit=0, but the game keeps settings in memory and saved 100 again (changing resolution,
+quitting). The next app start then read 100 as the pilot's own value. Now restore() checks
+whether the sim runs: if so, a hidden helper (PowerShell, plain .NET calls, no modules) waits for
+the sim to close and writes the value back ~3 s later, and the value stays noted in simcaps.json
+so the next start still knows it. Tested: helper waits while the process runs, writes 4 s after
+it ends; CRLF kept (.NET's `$` doesn't match before `\r`: pattern ends `(?=\r?$)`).
+Also found: an old per-game NVIDIA profile (Max Frame Rate 100 on uncrashed-win64-shipping.exe,
+set by hand on 2026-12-02) capped the game whatever the app did; removed. The app itself only ever
+touches the global profile.

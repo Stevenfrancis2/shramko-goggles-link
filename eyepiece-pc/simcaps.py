@@ -103,8 +103,46 @@ def running(process):
         return False
 
 
+def _process_of(path):
+    for name, p, process, key in sims():
+        if str(p) == str(path):
+            return process
+    return None
+
+
+def _restore_later(path, key, value, process):
+    """The sim still runs and keeps the goggles cap in memory: it writes it back into its settings
+    when it saves (settings menu, quitting). A hidden helper waits until the sim has closed, then
+    puts the pilot's value back. Returns True if the helper started."""
+    if os.name != 'nt':
+        return False
+    import base64
+    import subprocess
+    pat = RULES[key].pattern.replace('(.*)', r'(?<v>[^\r\n]*)').replace('(.*?)', '(?<v>.*?)')
+    if pat.endswith('$'):                  # .NET: '$' doesn't match before '\r' (CRLF files)
+        pat = pat[:-1] + r'(?=\r?$)'
+    ps = ("$f=%s;$p=%s;$k=%s;$v=%s;"
+          "while([Diagnostics.Process]::GetProcessesByName($p).Count){[Threading.Thread]::Sleep(2000)};"
+          "[Threading.Thread]::Sleep(3000);"
+          "$t=[IO.File]::ReadAllText($f);$m=[regex]::Match($t,$k,'Multiline');"
+          "if($m.Success){$g=$m.Groups['v'];"
+          "[IO.File]::WriteAllText($f,$t.Substring(0,$g.Index)+$v+$t.Substring($g.Index+$g.Length))}"
+          ) % tuple("'%s'" % x.replace("'", "''") for x in (str(path), process, pat, value))
+    enc = base64.b64encode(ps.encode('utf-16-le')).decode()
+    try:
+        subprocess.Popen(['powershell', '-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', enc],
+                         creationflags=0x00000200 | 0x08000000,   # own group, no window: outlives the app
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         close_fds=True)
+        return True
+    except OSError:
+        return False
+
+
 def restore(log=print):
-    """Put back every value apply() changed (also left over from a crashed run)."""
+    """Put back every value apply() changed (also left over from a crashed run). A sim that is
+    still open would save the goggles cap again: its value goes back once it closes, and stays
+    noted until the next start in case that didn't happen."""
     sf = _state_file()
     if not sf.exists():
         return
@@ -112,7 +150,20 @@ def restore(log=print):
         saved = json.loads(sf.read_text(encoding='utf-8'))
     except ValueError:
         saved = {}
+    keep = {}
     for path, (name, key, value) in saved.items():
+        process = _process_of(path) if key != 'nvidia' else None
+        if process and running(process):
+            keep[path] = (name, key, value)
+            try:
+                if key in RULES and Path(path).exists():
+                    _set(path, key, value)
+            except OSError:
+                pass
+            later = _restore_later(path, key, value, process)
+            log('%s is still open: your frame limit (%s) goes back when you close it%s.'
+                % (name, value, '' if later else ' and start this app once more'))
+            continue
         if key == 'nvidia':
             try:
                 import nvcap
@@ -128,7 +179,10 @@ def restore(log=print):
         except OSError as e:
             log('%s: could not put the frame limit back (%s)' % (name, e))
     try:
-        sf.unlink()
+        if keep:
+            sf.write_text(json.dumps(keep), encoding='utf-8')
+        else:
+            sf.unlink()
     except OSError:
         pass
 
@@ -136,7 +190,11 @@ def restore(log=print):
 def apply(log=print):
     """Cap every known sim at the goggles' rate until restore(). Returns the sims changed."""
     restore(log=lambda *_: None)
-    saved, changed = {}, []
+    try:                                   # values of sims that were still open last time
+        saved = json.loads(_state_file().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        saved = {}
+    changed = []
     try:
         import nvcap
         old = nvcap.get_limit()
@@ -155,7 +213,10 @@ def apply(log=print):
             old = _get(path.read_text(encoding='utf-8', errors='replace'), key)
         except OSError:
             continue
-        if old is None or rule.is_capped(old):
+        if old is None or rule.is_capped(old) or str(path) in saved:
+            if str(path) in saved and not rule.is_capped(old):
+                _set(path, key, rule.capped)
+                changed.append(name)
             continue
         try:
             ok = _set(path, key, rule.capped)
