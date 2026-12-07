@@ -352,3 +352,9 @@ it ends; CRLF kept (.NET's `$` doesn't match before `\r`: pattern ends `(?=\r?$)
 Also found: an old per-game NVIDIA profile (Max Frame Rate 100 on uncrashed-win64-shipping.exe,
 set by hand on 2026-12-02) capped the game whatever the app did; removed. The app itself only ever
 touches the global profile.
+35. **Display sync in real flights: off by default (1.5.4).** A real Uncrashed session on 1.5.3
+    (2026-12-07, ~11 min, goggles log): the PC's frame times jitter far more than the paced test
+    pattern of finding 26, the phase fit kept reading "not steady" (R 0.3-0.5) and genlock moved the
+    panel timing 29 times, sometimes twice within 6 s. Each change is one long refresh (~27 ms): the
+    pilot felt it as stutter and lag ("unraceable"). The bridge now starts with EYEPIECE_GENLOCK=0;
+    SHRAMKO_GENLOCK=1 on the PC turns it back on for tests. Upstream draft PR #172 needs this result.

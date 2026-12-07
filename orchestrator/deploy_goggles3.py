@@ -226,6 +226,11 @@ def bridge_command(bridge_args='', disp_ts=''):
     if any(c in bridge_args for c in '"`$;&|<>\\'):
         raise ValueError('bridge_args may only contain plain flags')
     env = 'EYEPIECE_DISP_TS=%s ' % disp_ts if disp_ts and disp_ts != 'keep' else ''
+    # display sync (genlock) is opt-in: in real flights a sim's uneven frame times kept it moving the
+    # panel timing (29 changes in 11 min, each one long refresh = a stutter; docs finding 35).
+    # SHRAMKO_GENLOCK=1 on the PC turns it back on.
+    if os.environ.get('SHRAMKO_GENLOCK', '') != '1':
+        env += 'EYEPIECE_GENLOCK=0 '
     extra = (bridge_args.strip() + ' ') if bridge_args.strip() else ''
     # -X: with no PC for IDLE_EXIT s (app closed, cable out) the bridge quits and DJI's own screen,
     # Real View included, comes back

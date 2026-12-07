@@ -28,3 +28,10 @@ def test_stop_bridge_asks_politely_and_never_raises():
 def test_bridge_source_has_idle_exit():
     src = (Path(__file__).resolve().parent.parent / 'goggles-mods/bridge/eyepiece_bridge.c').read_text()
     assert 'opt_idle_exit' in src and 'b1X:' in src
+
+
+def test_display_sync_is_off_unless_asked(monkeypatch):
+    monkeypatch.delenv('SHRAMKO_GENLOCK', raising=False)
+    assert 'EYEPIECE_GENLOCK=0 ' in deploy.bridge_command()
+    monkeypatch.setenv('SHRAMKO_GENLOCK', '1')
+    assert 'EYEPIECE_GENLOCK' not in deploy.bridge_command()
